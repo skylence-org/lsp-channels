@@ -19,7 +19,7 @@ Run the workflow Publish on `main` with a source, the id of the run that built i
 | `bootstrap` | the same for a channel that has no index yet |
 | `withdraw` | takes out what `withdrawn/` names, without a build and its `run_id` |
 
-When the plan of a build changes nothing, the run ends well after the job Check, which looks whether that is true. A build that brings nothing new is not enough for that: its plan still takes out what `withdrawn/` names, and in the mode `publish` it then waits for the approval. A `withdraw` that takes nothing out fails, and so does a `bootstrap` without a pack to publish.
+When the plan of a build changes nothing, the run ends well after the job Check, which looks whether that is true. A build that brings nothing new is not enough for that: its plan can still take out what `withdrawn/` names, and in the mode `publish` it then waits for the approval. A `withdraw` that takes nothing out fails, and so does a `bootstrap` without a pack to publish.
 
 The build has to be a run of `main` that ran on runners of GitHub in every attempt. Once the source has published, its commit has to be the last published one or come after it, and any other is refused.
 

@@ -14,12 +14,12 @@ There are four channels. A channel is a folder at a public address, with packs a
 
 | channel | packs of | index | state |
 |---|---|---|---|
-| ruby | gems from RubyGems | https://packs.skylence.be/ruby/dependency-indexes/index.signed.json | planned |
-| python | packages from PyPI, and the standard library of Python | https://packs.skylence.be/python/dependency-indexes/index.signed.json | planned |
-| typescript | packages from npm | https://packs.skylence.be/typescript/dependency-indexes/index.signed.json | planned |
-| jvm | Java packages from Maven, and the JDK | https://packs.skylence.be/jvm/dependency-indexes/index.signed.json | planned |
+| ruby | gems from RubyGems | https://packs.skylence.be/ruby/dependency-indexes/index.signed.json | live |
+| python | packages from PyPI, and the standard library of Python | https://packs.skylence.be/python/dependency-indexes/index.signed.json | live |
+| typescript | packages from npm | https://packs.skylence.be/typescript/dependency-indexes/index.signed.json | live |
+| jvm | Java packages from Maven, and the JDK | https://packs.skylence.be/jvm/dependency-indexes/index.signed.json | live |
 
-**planned** means that nothing is published there and the address answers 404. **live** means that you can download it.
+**live** means that you can download it.
 
 ## How a pack gets there
 
@@ -31,7 +31,7 @@ There are four channels. A channel is a folder at a public address, with packs a
 
 ## Whom to trust
 
-The index has the sha256, a fingerprint, of every pack, and [publish.yml](.github/workflows/publish.yml) on the branch `main` of this repository signs it with keyless [Sigstore](https://docs.sigstore.dev): no secret key is kept anywhere, a public service certifies which workflow signed. Nobody else's signature counts, and [SECURITY.md](SECURITY.md) says what this one promises and what it does not.
+The index has the sha256, a fingerprint, of every pack, and [publish.yml](.github/workflows/publish.yml) on the branch `main` of this repository signs it with keyless [Sigstore](https://docs.sigstore.dev): no signing key is kept anywhere, a public service certifies which workflow signed. Nobody else's signature counts, and [SECURITY.md](SECURITY.md) says what this one promises and what it does not.
 
 You can check a channel yourself, with the commands in [docs/verify.md](docs/verify.md).
 

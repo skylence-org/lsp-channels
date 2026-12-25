@@ -6,7 +6,7 @@ Please report it in private, with [Report a vulnerability](https://github.com/sk
 
 ## What a signature from here promises
 
-The [README](README.md#what-is-published) says which channels are live. From the first publication on, a valid signature of `.github/workflows/publish.yml` on `main` means that
+The [README](README.md#what-is-published) says which channels are live. A valid signature of `.github/workflows/publish.yml` on `main` means that
 
 - the archive of each pack in the index is, to the byte, one that a workflow in [channels.json](channels.json) built for this channel, on a runner of GitHub. Its run and commit were checked before, and a job that opens no pack compared the sha256
 - that job made the index itself once more, from the last one, the lists in `withdrawn/` and `replace/` and the new entries, and the owner of this repository approved its sha256. That index is what is signed, to the byte.

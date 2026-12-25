@@ -1,0 +1,62 @@
+# Signs a file with the identity of this workflow, which no client trusts, and
+# checks what publish.yml relies on. It publishes nothing and needs no secret.
+name: Keyless test
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # with pipefail
+
+jobs:
+  sign:
+    name: Sign and verify
+    permissions:
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: cosign
+        run: |
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o cosign \
+            https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64
+          echo "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/bin"
+          install -m 755 cosign "$RUNNER_TEMP/bin/cosign"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Sign and verify
+        run: |
+          echo "a test, not an index" > file
+          cosign sign-blob --yes --bundle bundle.json file
+          verify() { # IDENTITY
+            cosign verify-blob --bundle bundle.json \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity "$1" file
+          }
+          verify "https://github.com/$GITHUB_WORKFLOW_REF"
+          if verify https://github.com/skylence-org/lsp-channels/.github/workflows/publish.yml@refs/heads/main 2> error; then
+            echo "::error::this signature is good for publish.yml too"
+            exit 1
+          fi
+          cat error
+          grep -qF 'no matching CertificateIdentity found' error
+      # The numbers are explained in https://github.com/sigstore/fulcio/blob/main/docs/oid-info.md
+      - name: What the certificate says
+        run: |
+          jq -r .verificationMaterial.certificate.rawBytes bundle.json | base64 -d > certificate
+          extension() { # NUMBER
+            at=$(openssl asn1parse -inform DER -in certificate | grep -A 1 ":1\.3\.6\.1\.4\.1\.57264\.1\.$1\$" |
+              tail -n 1 | cut -d : -f 1 | tr -d ' ')
+            openssl asn1parse -inform DER -in certificate -strparse "$at" | sed 's/.*UTF8STRING *://'
+          }
+          {
+            echo "| extension | certificate | this run |"
+            echo "|---|---|---|"
+            echo "| .1.9 workflow | $(extension 9) | https://github.com/$GITHUB_WORKFLOW_REF |"
+            echo "| .1.11 runner | $(extension 11) | $RUNNER_ENVIRONMENT |"
+            echo "| .1.15 repository | $(extension 15) | $GITHUB_REPOSITORY_ID |"
+            echo "| .1.17 owner | $(extension 17) | $GITHUB_REPOSITORY_OWNER_ID |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          openssl x509 -inform DER -in certificate -noout -text

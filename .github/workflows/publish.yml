@@ -1,0 +1,472 @@
+# Publishes the packs of one build. Clients trust what this file signs on main, by
+# its path and its branch, so read a change here as a change of the signing key.
+#
+#   fetch   takes the packs of the build and does not open them. The only job that
+#           can read the repositories of the sources. Left out for withdraw.
+#   plan    opens the packs, checks them and writes down everything that is to be
+#           published. No secret.
+#   check   opens no pack. It reads the live index itself, makes the index of the plan
+#           once more and refuses any other, and finds each new archive in what fetch
+#           left. No secret, and no packages of others.
+#   sign    waits for the approval, then signs the index of check. No secret,
+#           no checkout.
+#   upload  writes to the bucket. It cannot sign. No checkout.
+#
+# Only the first three run code of this repository. What strangers wrote is opened in
+# plan alone, so its word decides nothing after that: whether anything changes, and the
+# hashes that sign and upload compare with, come from check. SECURITY.md says what stays
+# the word of plan all the same.
+#
+# sign does not sign, and upload puts no new index into the bucket, when main is no
+# longer the commit of the run. A run keeps its commit when it waits or is run again,
+# and main can have a new line in withdrawn/ since, or a repaired version of this file.
+#
+# There must never be a workflow_call here: a workflow that another repository
+# calls keeps its own path as identity, so anybody could sign with ours.
+name: Publish
+run-name: ${{ inputs.source }}, ${{ inputs.mode }} ${{ inputs.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: a source in channels.json
+        type: choice
+        required: true
+        options: [ruby, python, typescript, jvm]
+      run_id:
+        description: the id of the run that built its packs, from the address of that run. Not for withdraw
+        type: string
+      mode:
+        description: plan only looks, bootstrap starts a new channel, withdraw takes out what withdrawn/ names
+        type: choice
+        required: true
+        options: [plan, publish, bootstrap, withdraw]
+      lost_commit:
+        description: only after a force push there, the published commit that it took away. See README.md
+        type: string
+
+permissions: {}
+
+env:
+  # The public address of the bucket, without a slash at the end, and its name. Here
+  # and not in variables, because they decide which live index a plan starts from.
+  BASE_URL: https://packs.skylence.be
+  R2_BUCKET: skylence-lsp-packs
+
+defaults:
+  run:
+    shell: bash # with pipefail
+
+jobs:
+  fetch:
+    name: Fetch
+    if: inputs.mode != 'withdraw'
+    environment: fetch
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      commit: ${{ steps.fetch.outputs.commit }}
+      published: ${{ steps.fetch.outputs.published }}
+      build_sha256: ${{ steps.fetch.outputs.build_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: cosign
+        run: |
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o cosign \
+            https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64
+          echo "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/bin"
+          install -m 755 cosign "$RUNNER_TEMP/bin/cosign"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # For all repositories the App is installed in, since their names do not
+      # belong in this file. It is revoked when the job ends.
+      - name: Token for the repositories of the sources
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-actions: read
+          permission-contents: read
+      - name: Fetch the build
+        id: fetch
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SOURCE: ${{ inputs.source }}
+          RUN_ID: ${{ inputs.run_id }}
+          LOST_COMMIT: ${{ inputs.lost_commit }}
+        run: |
+          [[ "$RUN_ID" =~ ^[1-9][0-9]{0,18}$ ]] || { echo "::error::run_id is no number"; exit 1; }
+          lost=()
+          if [ -n "$LOST_COMMIT" ]; then lost=(--after-force-push "$LOST_COMMIT"); fi
+          python3 -B packs/fetch_build.py --source "$SOURCE" --run-id "$RUN_ID" \
+            --base-url "$BASE_URL" --to "$RUNNER_TEMP/build" "${lost[@]}" >> "$GITHUB_OUTPUT"
+          cd "$RUNNER_TEMP/build"
+          build_sha256=$(find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c 1-64)
+          echo "build_sha256=$build_sha256" >> "$GITHUB_OUTPUT"
+      # Everybody with an account can download it, and nobody checked the packs yet: only
+      # for a day.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build
+          path: ${{ runner.temp }}/build
+          if-no-files-found: error
+          overwrite: true # when all jobs are run again
+          retention-days: 1
+
+  # Without the first part of an if, a job is left out when any job before it was.
+  plan:
+    name: Plan
+    needs: fetch
+    if: ${{ !cancelled() && (needs.fetch.result == 'success' || inputs.mode == 'withdraw') }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      UV_NO_CONFIG: "1"
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: cosign and uv
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          cd "$RUNNER_TEMP"
+          fetch() { # URL SHA256
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "${1##*/}" "$1"
+            echo "$2  ${1##*/}" | sha256sum -c -
+          }
+          fetch https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 \
+            51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
+          install -m 755 cosign-linux-amd64 "$bin/cosign"
+          fetch https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz \
+            5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+          tar -xzf uv-x86_64-unknown-linux-gnu.tar.gz -C "$bin" --strip-components=1
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/cosign" version
+          "$bin/uv" --version
+      - name: Python with the pinned packages
+        run: |
+          uv venv --python 3.14.11 "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" --require-hashes --only-binary :all: -r packs/requirements.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.mode != 'withdraw'
+        with:
+          name: build
+          path: ${{ runner.temp }}/build
+      - name: Plan
+        env:
+          SOURCE: ${{ inputs.source }}
+          MODE: ${{ inputs.mode }}
+          COMMIT: ${{ needs.fetch.outputs.commit }}
+          PUBLISHED: ${{ needs.fetch.outputs.published }}
+          BUILD_SHA256: ${{ needs.fetch.outputs.build_sha256 }}
+          RUN_ID: ${{ inputs.run_id }}
+          LOST_COMMIT: ${{ inputs.lost_commit }}
+        run: |
+          build=(--packs "$RUNNER_TEMP/build" --commit "$COMMIT" --published "$PUBLISHED")
+          case "$MODE" in
+            plan | publish) ;;
+            bootstrap) build+=(--bootstrap) ;;
+            withdraw)
+              [ -z "$RUN_ID$LOST_COMMIT" ] || { echo "::error::withdraw takes no run_id and no lost_commit"; exit 1; }
+              build=(--withdraw-only)
+              ;;
+            *) echo "::error::there is no such mode"; exit 1 ;;
+          esac
+          if [ "$MODE" != withdraw ]; then
+            found=$(cd "$RUNNER_TEMP/build" &&
+              find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c 1-64)
+            [ "$found" = "$BUILD_SHA256" ] || { echo "::error::these are not the files that fetch left"; exit 1; }
+          fi
+          "$RUNNER_TEMP/venv/bin/python" -B packs/channel_index.py plan --source "$SOURCE" "${build[@]}" \
+            --base-url "$BASE_URL" --issued-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --out "$RUNNER_TEMP/plan"
+          cat "$RUNNER_TEMP/plan/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+          if-no-files-found: error
+          overwrite: true # when all jobs are run again
+
+  check:
+    name: Check
+    needs: [fetch, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      channel: ${{ steps.check.outputs.channel }}
+      live: ${{ steps.check.outputs.live }}
+      index_sha256: ${{ steps.check.outputs.index_sha256 }}
+      archives_sha256: ${{ steps.check.outputs.archives_sha256 }}
+    steps:
+      # These come from other jobs, so they are first: they cannot write over cosign and
+      # the checkout, which are put in place after them. The code of the actions is on the
+      # disk before any step, and this order does nothing for it.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.mode != 'withdraw'
+        with:
+          name: build
+          path: ${{ runner.temp }}/build
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: cosign
+        run: |
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o cosign \
+            https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64
+          echo "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/bin"
+          install -m 755 cosign "$RUNNER_TEMP/bin/cosign"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # With the Python of the runner and cosign, and no package of others.
+      - name: Check the plan
+        id: check
+        env:
+          SOURCE: ${{ inputs.source }}
+          MODE: ${{ inputs.mode }}
+          COMMIT: ${{ needs.fetch.outputs.commit }}
+          PUBLISHED: ${{ needs.fetch.outputs.published }}
+          BUILD_SHA256: ${{ needs.fetch.outputs.build_sha256 }}
+          RUN_ID: ${{ inputs.run_id }}
+          LOST_COMMIT: ${{ inputs.lost_commit }}
+        run: |
+          build=(--build "$RUNNER_TEMP/build" --commit "$COMMIT" --published "$PUBLISHED" --run-id "$RUN_ID")
+          case "$MODE" in
+            plan | publish) ;;
+            bootstrap) build+=(--bootstrap) ;;
+            withdraw) build=(--withdraw-only) ;;
+            *) echo "::error::there is no such mode"; exit 1 ;;
+          esac
+          # Once more, since plan could have put another artifact in the place of this one.
+          if [ "$MODE" != withdraw ]; then
+            found=$(cd "$RUNNER_TEMP/build" &&
+              find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c 1-64)
+            [ "$found" = "$BUILD_SHA256" ] || { echo "::error::these are not the files that fetch left"; exit 1; }
+          fi
+          if [ -n "$LOST_COMMIT" ]; then build+=(--lost-commit "$LOST_COMMIT"); fi
+          python3 -B packs/check_plan.py --source "$SOURCE" --index "$RUNNER_TEMP/plan/index.json" "${build[@]}" \
+            --base-url "$BASE_URL" --out "$RUNNER_TEMP/checked" >> "$GITHUB_OUTPUT"
+          {
+            cat "$RUNNER_TEMP/checked/summary.md"
+            echo
+            echo "Checked with the rules of commit $GITHUB_SHA of this repository."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checked
+          path: ${{ runner.temp }}/checked
+          if-no-files-found: error
+          overwrite: true # when all jobs are run again
+
+  # Two plans of one channel can wait here at the same time, each for its own
+  # approval. The first that is uploaded wins. The other one was made for an
+  # index that is no longer live, so its upload stops with "plan again".
+  sign:
+    name: Sign
+    needs: check
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.changed == 'yes' && inputs.mode != 'plan' }}
+    environment: publish
+    permissions:
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      signed_sha256: ${{ steps.sign.outputs.signed_sha256 }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checked
+          path: checked
+      - name: cosign
+        run: |
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o cosign \
+            https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64
+          echo "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/bin"
+          install -m 755 cosign "$RUNNER_TEMP/bin/cosign"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Sign the index
+        id: sign
+        env:
+          INDEX_SHA256: ${{ needs.check.outputs.index_sha256 }}
+        run: |
+          [ "$(sha256sum < checked/index.json | cut -c 1-64)" = "$INDEX_SHA256" ] ||
+            { echo "::error::this is not the index that was checked"; exit 1; }
+
+          main() {
+            git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | awk '$2 == "refs/heads/main" {print $1}'
+          }
+          main=$(main) || { echo "::error::main cannot be read: run this job again"; exit 1; }
+          [ "$main" = "$GITHUB_SHA" ] || { echo "::error::main has changed since this plan: plan again"; exit 1; }
+
+          cosign sign-blob --yes --bundle bundle.json checked/index.json
+          cosign verify-blob --bundle bundle.json \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity https://github.com/skylence-org/lsp-channels/.github/workflows/publish.yml@refs/heads/main \
+            checked/index.json
+
+          mkdir signed
+          base64 < checked/index.json | tr -d '\n' |
+            jq -R --slurpfile bundle bundle.json '{index: ., bundle: $bundle[0]}' > signed/index.signed.json
+          jq -r .index signed/index.signed.json | base64 -d | cmp - checked/index.json
+          signed_sha256=$(sha256sum < signed/index.signed.json | cut -c 1-64)
+          echo "signed_sha256=$signed_sha256" >> "$GITHUB_OUTPUT"
+
+          entry=$(jq -r '.verificationMaterial.tlogEntries[0].logIndex' bundle.json)
+          {
+            echo "## Signed"
+            echo
+            echo "- index.json, sha256 $INDEX_SHA256"
+            echo "- entry $entry in the log of Rekor"
+            echo "- index.signed.json, sha256 $signed_sha256"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: signed
+          if-no-files-found: error
+          overwrite: true
+
+  # When this job fails, run the failed job again. It goes on from every point it
+  # can have died at, or says why not. Nothing is signed again for that.
+  upload:
+    name: Upload
+    needs: [check, sign]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.sign.result == 'success' }}
+    environment: upload
+    permissions: {}
+    # queue: max keeps every job that waits, and not only the last one.
+    concurrency:
+      group: upload-${{ needs.check.outputs.channel }}
+      queue: max
+    runs-on: ubuntu-24.04
+    # One archive after the other, and a run may bring some hundred.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan
+          path: plan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checked
+          path: checked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: signed
+      - name: Compare the hashes
+        env:
+          INDEX_SHA256: ${{ needs.check.outputs.index_sha256 }}
+          ARCHIVES_SHA256: ${{ needs.check.outputs.archives_sha256 }}
+          SIGNED_SHA256: ${{ needs.sign.outputs.signed_sha256 }}
+        run: |
+          same() { # FILE SHA256
+            [ "$(sha256sum < "$1" | cut -c 1-64)" = "$2" ] || { echo "::error::$1 is not the one that was checked"; exit 1; }
+          }
+          same checked/index.json "$INDEX_SHA256"
+          same checked/archives "$ARCHIVES_SHA256"
+          same signed/index.signed.json "$SIGNED_SHA256"
+          # Whatever else the plan left is never looked at. An empty list is one without
+          # a new archive, and sha256sum would call that an error.
+          if [ -s checked/archives ]; then (cd plan && sha256sum -c ../checked/archives); fi
+      - name: Upload
+        env:
+          INDEX_SHA256: ${{ needs.check.outputs.index_sha256 }}
+          LIVE: ${{ needs.check.outputs.live }}
+          ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          : "${ENDPOINT:?}"
+          stop() { echo "::error::$1"; exit 1; }
+          s3() { # OPERATION MORE...
+            aws s3api "$1" --endpoint-url "$ENDPOINT" --bucket "$R2_BUCKET" "${@:2}"
+          }
+          bucket() { # get-object|put-object KEY MORE...
+            s3 "$1" --key "$2" "${@:3}"
+          }
+          main() {
+            git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | awk '$2 == "refs/heads/main" {print $1}'
+          }
+          channel=$(jq -r .channel checked/index.json)
+
+          # The archives first: nobody sees them before an index names them.
+          sed -n 's|^[0-9a-f]*  archives/||p' checked/archives > keys
+          # What an earlier attempt wrote is not sent again. The ETag is the md5 here.
+          s3 list-objects-v2 --prefix "$channel/" --query 'Contents[].[ETag,Key]' --output text > there ||
+            stop "the bucket cannot be listed"
+          while read -r key; do
+            etag="\"$(md5sum < "plan/archives/$key" | cut -c 1-32)\""
+            if grep -qxF "$etag"$'\t'"$key" there; then continue; fi
+            if ! bucket put-object "$key" --body "plan/archives/$key" --content-type application/zstd \
+              --if-none-match '*' 2> error; then
+              cat error
+              grep -qF '(PreconditionFailed)' error || stop "$key was not written"
+              bucket get-object "$key" old
+              cmp old "plan/archives/$key" || stop "$key is in the bucket already, with other bytes"
+            fi
+          done < keys
+
+          # Then the signed index, only over the one that the plan was made for. An
+          # earlier attempt of this job may have written ours, that is good too.
+          if etag=$(bucket get-object "$channel/index.signed.json" live.json --query ETag --output text 2> error); then
+            live=$(sha256sum < live.json | cut -c 1-64)
+            condition=(--if-match "$etag")
+          else
+            cat error
+            grep -qF '(NoSuchKey)' error || stop "the live index cannot be read"
+            live=none
+            condition=(--if-none-match '*')
+          fi
+          if [ "$live" != "$LIVE" ]; then
+            inside=$(jq -r .index live.json | base64 -d | sha256sum | cut -c 1-64) || inside=
+            [ "$inside" = "$INDEX_SHA256" ] || stop "the live index is no longer the one of this plan: plan again"
+          else
+            main=$(main) || stop "main cannot be read: run this job again"
+            [ "$main" = "$GITHUB_SHA" ] || stop "main has changed since this plan: plan again"
+          fi
+          bucket put-object "$channel/index.signed.json" --body signed/index.signed.json \
+            --content-type application/json --cache-control no-cache "${condition[@]}" ||
+            stop "index.signed.json was not written, or the answer was lost: run this job again"
+          bucket put-object "$channel/index.json" --body checked/index.json \
+            --content-type application/json --cache-control no-cache
+
+          # Then all of it once more, from where clients get it.
+          public() { # KEY FILE
+            for pause in 1 5 20 0; do
+              if curl -fsS "$BASE_URL/$1?cb=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$pause" | cmp - "$2"; then return; fi
+              sleep "$pause"
+            done
+            stop "$1 is written, but the public address does not give it: run this job again"
+          }
+          while read -r key; do public "$key" "plan/archives/$key"; done < keys
+          public "$channel/index.signed.json" signed/index.signed.json
+          public "$channel/index.json" checked/index.json
+          {
+            echo "## Uploaded"
+            echo
+            echo "- $(grep -c . keys || true) archives, index.signed.json and index.json of $channel"
+            echo "- read back from $BASE_URL, every byte is the same"
+          } >> "$GITHUB_STEP_SUMMARY"

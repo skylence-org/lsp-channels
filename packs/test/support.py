@@ -32,10 +32,17 @@ TIME, LATER = "2026-01-31T12:00:00Z", "2026-02-01T12:00:00Z"
 
 COSIGN = f"""#!{sys.executable} -IS
 import hashlib, json, os, sys
-if any(name == "GH_TOKEN" or name.startswith(("AWS_", "R2_")) for name in os.environ):
+if any(name in os.environ for name in ("GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "R2_SECRET_ACCESS_KEY")):
     sys.exit("cosign got a secret")
 if sys.argv[1] == "version":
     sys.exit(print("GitVersion:    v3.9.9"))
+if sys.argv[1] == "sign-blob":
+    assert sys.argv[2:4] == ["--yes", "--bundle"] and len(sys.argv) == 6, sys.argv
+    bundle = {{"mediaType": {signed_index.BUNDLE_TYPE!r}, "issuer": {signed_index.ISSUER!r},
+              "identity": os.environ.get("FAKE_IDENTITY", {signed_index.IDENTITY!r}),
+              "sha256": hashlib.sha256(open(sys.argv[5], "rb").read()).hexdigest(), "nonce": os.urandom(8).hex(),
+              "verificationMaterial": {{"tlogEntries": [{{"logIndex": "4711"}}]}}}}
+    sys.exit(json.dump(bundle, open(sys.argv[4], "w")))
 assert sys.argv[1] == "verify-blob", sys.argv
 options, data = dict(zip(sys.argv[2:-1:2], sys.argv[3:-1:2])), sys.argv[-1]
 bundle = json.load(open(options.pop("--bundle")))

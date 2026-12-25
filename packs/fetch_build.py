@@ -8,6 +8,7 @@ A run of a source in channels.json counts when
     not of a fork; both by number
   - it ran the listed workflow, was started by hand or by a push, and succeeded
   - its commit is on main there now
+  - all its jobs ran on runners of GitHub, in every attempt
   - its commit is not older than the last one of this source that was published.
     The live index at --base-url says which one that is
 
@@ -16,7 +17,8 @@ and have nothing but packs, their .sha256 and the further files that channels.js
 allows. The packs and their .sha256 go into DIR, which must not exist yet. Nothing
 of it is run, and what is in the packs is for channel_index.py plan to check.
 
-It prints the commit, and nothing else, on stdout. The token comes from GH_TOKEN
+On stdout it prints two lines for $GITHUB_OUTPUT: commit, and published, the commit it
+was compared with, or none. channel_index.py plan needs both. The token comes from GH_TOKEN
 and needs to read actions and contents of the source's repository. GITHUB_API_URL
 is the address of the API, https://api.github.com without it.
 
@@ -47,6 +49,7 @@ EVENTS = ("workflow_dispatch", "push")
 MAX_ANSWER = 16 << 20  # bytes of one answer of the API
 MAX_BYTES = 2 << 30  # of the artifact, and of the files in it
 MAX_FILES = 20_000
+MAX_PAGES = 50  # of the jobs of a run, with 100 on each
 PACK_FILE = re.compile(rf"{NAME.pattern}\.tar\.zst(\.sha256)?")
 
 
@@ -119,6 +122,36 @@ def contains(api, repository, newer, older):
     return found.get("status") in ("ahead", "identical")
 
 
+def check_runners(api, repository, run_id):
+    """Refuses a run with a job that ran anywhere but on a runner of GitHub."""
+    jobs = []
+    for page in range(1, MAX_PAGES + 1):
+        # Of every attempt: the artifact can be from an earlier one.
+        found = api.get(f"{repository}/actions/runs/{run_id}/jobs?filter=all&per_page=100&page={page}")
+        some = found.get("jobs")
+        if not isinstance(some, list) or not all(isinstance(job, dict) for job in some):
+            raise ChannelError(f"GitHub gives no list of jobs for run {run_id}")
+        jobs += some
+        if not some or len(jobs) == found.get("total_count"):
+            break
+    if len(jobs) != found.get("total_count"):
+        raise ChannelError(f"GitHub counts {found.get('total_count')!r} jobs in run {run_id}, and lists {len(jobs)}")
+    ran = 0
+    for job in jobs:
+        group = job.get("runner_group_id"), job.get("runner_group_name")
+        if job.get("conclusion") == "skipped" and job.get("runner_id") is None and group == (None, None):
+            continue
+        # The name of a runner says nothing, its owner chooses it.
+        labels = job.get("labels")
+        if type(group[0]) is not int or group != (0, "GitHub Actions") or not isinstance(labels, list) or not labels \
+                or any(not isinstance(label, str) or label.lower() == "self-hosted" for label in labels):
+            raise ChannelError(f"run {run_id} does not count: its job {job.get('name')!r} ran on a runner of the group "
+                               f"{group[1]!r} ({group[0]!r}) with the labels {labels!r}, and not on one of GitHub")
+        ran += 1
+    if not ran:
+        raise ChannelError(f"run {run_id} does not count: none of its jobs ran")
+
+
 def check_run(api, source, run_id, published, lost):
     """The commit of a run that counts. published is the last one, or None. It may be
     missing in the history when it is lost, the one that a maintainer named."""
@@ -129,11 +162,14 @@ def check_run(api, source, run_id, published, lost):
         ("repository", dig(run, "repository", "id"), (source.repository_id,)),
         ("head repository", dig(run, "head_repository", "id"), (source.repository_id,)),
         ("workflow", run.get("path"), (source.workflow,)),
+        # Only text, a branch of a fork can have this name too. The commit is checked below.
+        ("branch", run.get("head_branch"), ("main",)),
         ("status", run.get("status"), ("completed",)),
         ("conclusion", run.get("conclusion"), ("success",)),
     ):
         if found not in wanted:
             raise ChannelError(f"run {run_id} does not count: its {what} is {found!r}, not {' or '.join(map(str, wanted))}")
+    check_runners(api, repository, run_id)
     commit, main = run.get("head_sha"), dig(api.get(f"{repository}/git/ref/heads/main"), "object", "sha")
     for one in (commit, main):
         if not isinstance(one, str) or not COMMIT.fullmatch(one):
@@ -148,6 +184,13 @@ def check_run(api, source, run_id, published, lost):
         if found is not None and found.get("status") != "diverged":
             raise ChannelError(f"--after-force-push names {lost}, but GitHub answers {found.get('status')!r} for main "
                                "compared with it, and only 'diverged' means that it is lost")
+        if found is not None:
+            fork = dig(found, "merge_base_commit", "sha")
+            if not isinstance(fork, str) or not COMMIT.fullmatch(fork):
+                raise ChannelError(f"GitHub does not say where main went another way than {lost}")
+            if commit == fork or not contains(api, repository, commit, fork):
+                raise ChannelError(f"run {run_id} does not count: its commit {commit} does not come after {fork}, the last "
+                                   f"one that main and the lost {lost} have in common")
     if published is not None and lost is None and not contains(api, repository, commit, published):
         raise ChannelError(f"run {run_id} does not count: its commit {commit} does not come after {published}, "
                            "which is published")
@@ -254,7 +297,7 @@ def fetch(args):
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     print(f"{written} files in {args.to}", file=sys.stderr)
-    print(commit)
+    print(f"commit={commit}\npublished={published or 'none'}")
 
 
 def main():

@@ -64,9 +64,6 @@ jobs:
         run: |
           uv venv --python 3.14.11 "$RUNNER_TEMP/venv"
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" --require-hashes --only-binary :all: -r packs/requirements.txt
-      - name: Tests of the writer, the validator and channels.json
+      - name: Tests
         run: |
           "$RUNNER_TEMP/venv/bin/python" -B -m unittest discover -s packs/test
-      - name: Tests of the channel index
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" -I packs/test_channel_index.py

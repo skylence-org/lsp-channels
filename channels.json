@@ -3,6 +3,7 @@
     "repository_id": 1509999548,
     "workflow": ".github/workflows/build-packs.yml",
     "artifact": "ruby-packs",
+    "files": ["COMMIT", "gems.json"],
     "channel": "ruby/dependency-indexes",
     "prefixes": ["gem-"],
     "ids": []
@@ -11,6 +12,7 @@
     "repository_id": 1509999303,
     "workflow": ".github/workflows/build-packs.yml",
     "artifact": "packs",
+    "files": [],
     "channel": "python/dependency-indexes",
     "prefixes": ["pypi-"],
     "ids": [

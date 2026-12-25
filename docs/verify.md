@@ -1,6 +1,6 @@
 # Check a channel yourself
 
-*Valid from the first publication on. Before that there is nothing to download.* The [README](../README.md#what-is-published) says which channels are live.
+The [README](../README.md#what-is-published) says which channels are live.
 
 A channel has one signed object, `index.signed.json`. In it are the index, in base64, and its Sigstore bundle, which is the signature and the certificate that says who signed. With curl, jq and [cosign](https://github.com/sigstore/cosign) 3, the program of Sigstore that checks signatures:
 

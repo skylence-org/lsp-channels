@@ -1,8 +1,9 @@
 """Writes the summary of a plan, for the person who approves it.
 
-Names and texts in a pack come from strangers. Here they are only shown as
-printable ASCII, in a block of code and after a sign at the start of the line, so
-none of them can end the block, hide or look like a part of the summary.
+Names and texts in a pack come from strangers, and so do the names of its fields,
+files, tables and columns. All of it goes through shown(), as printable ASCII, and
+stands in code: in a block after a sign at the start of the line, or between
+backticks. So none of it can end the block, hide or look like a part of the summary.
 """
 
 import collections
@@ -14,6 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from signed_index import sha256, utc_time
+from validate_pack import PLAIN_NAME
 from write_pack import RELATION_TABLE
 
 # GitHub shows nothing of a summary above 1 MiB. So every part has its room, and says
@@ -48,7 +50,11 @@ def shown(value, limit=VALUE):
 
 def code(text, limit=WIDTH):
     """text as code, inside a table too."""
-    return "`" + shown(text, limit).replace("`", "'").replace("|", "\\|") + "`"
+    return "`" + (shown(text, limit) or " ").replace("`", "'").replace("|", "\\|") + "`"
+
+
+def field_name(field):
+    return field if PLAIN_NAME.fullmatch(field) else code(field, VALUE)
 
 
 def declarations(folder):
@@ -77,7 +83,7 @@ def change(name, old, new):
         if before != after:
             same = max(0, len(os.path.commonprefix([before, after])) - 10)
             start = "..." if same else ""
-            parts.append(f'{field} "{start}{shown(before[same:])}" -> "{start}{shown(after[same:])}"')
+            parts.append(f'{shown(field)} "{start}{shown(before[same:])}" -> "{start}{shown(after[same:])}"')
     return f"~ {name}: {', '.join(parts)}"
 
 
@@ -120,7 +126,7 @@ def compare(old, new, old_files, new_files):
     files = compare_files(old_files, new_files)
     changed, moved, came, went = [], [], [], []
     for key in sorted(old.keys() | new.keys()):
-        name = f"{key[0]} {shown(key[1])}"
+        name = f"{shown(key[0])} {shown(key[1])}"
         before = [dict(row) for row in sorted((old[key] - new[key]).elements())]
         after = [dict(row) for row in sorted((new[key] - old[key]).elements())]
         for one, other in zip(before, after):
@@ -161,11 +167,11 @@ def value(entry, field):
 
 
 def fields(entry):
-    return ", ".join(f"{field} {value(entry, field)}" for field in sorted(entry.keys() - IN_COLUMNS))
+    return ", ".join(f"{field_name(field)} {value(entry, field)}" for field in sorted(entry.keys() - IN_COLUMNS))
 
 
 def changed_fields(old, new):
-    return ", ".join(f"{field} {value(old, field)} -> {value(new, field)}"
+    return ", ".join(f"{field_name(field)} {value(old, field)} -> {value(new, field)}"
                      for field in sorted((old.keys() | new.keys()) - IN_COLUMNS) if old.get(field) != new.get(field))
 
 
@@ -252,7 +258,8 @@ def render(source, args, base, merge, outputs, differences):
         left -= len(some)
         room -= sum(len(line) + 1 for line in block)
         lines += block
-    return "\n".join(lines + end) + "\n"
+    # Each of them is one line, also when a text got here in another way than shown().
+    return "\n".join(line if line.isascii() and line.isprintable() else shown(line, WIDTH) for line in lines + end) + "\n"
 
 
 def shown_line(line):

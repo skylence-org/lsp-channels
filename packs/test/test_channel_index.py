@@ -12,11 +12,15 @@ import tarfile
 import types
 import unittest
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+
 from support import CHANNEL, CHANNELS, ONE, PACKS, SIGNED, THREE, TWO, ToolCase, sign, symbol
 
 import channel_index  # noqa: E402
 import channels  # noqa: E402
 import plan_summary  # noqa: E402
+import write_pack  # noqa: E402
 
 TIME = "2026-01-31T12:00:00Z"
 LATER = "2026-02-01T12:00:00Z"
@@ -469,17 +473,104 @@ class SummaryTest(PlanCase):
         self.assertTrue(block[4].startswith('~ MANIFEST.json: license "'), block[4])
         self.assertEqual(len(block), 5)
 
+    def hostile(self, version, evil, **fields):
+        """A pack with evil in every name and value that a builder can choose: in fields as well,
+        where the names of fields may be anything."""
+        path = evil.replace("\\", "").replace("\0", "") + version
+        name = "```|<!--\u0430"  # no line break: such an archive is not unpacked at all
+        symbols = [symbol(evil), symbol("```"), symbol("|"), symbol("<!--"),
+                   symbol("Box", **{field: evil + version for field in (
+                       "fqn", "parent", "signature", "docblock", "attributes", "conditional", "aliasOf")}),
+                   symbol("Doc", docblock=evil + version), symbol("Path", filePath=path)]
+        relation = {"type": "relation", "relType": sorted(write_pack.RELATION_TYPES)[0], "fromName": evil, "fromFile": path, "fromLine": 1,
+                    "toName": evil + version, "reason": evil}
+        archive = self.pack(version=version, symbols=[*symbols, relation], package=evil + version,
+                            **{field: evil + version for field in channel_index.MANIFEST_FIELDS if field not in (
+                                "language", "producer_version")})
+
+        def change(entries):
+            root = entries[0][0].name.split("/")[0]
+            for number, (member, content) in enumerate(entries):
+                if member.name.endswith("MANIFEST.json"):
+                    texts = {field: evil + version for field in ("language", "language_version", "corpus", "generator",
+                                                                 "producer_version", "flavor", "format")}
+                    entries[number] = member, json.dumps({**json.loads(content), **texts, **fields}).encode()
+            entries.extend((tarfile.TarInfo(f"{root}/{path}"), version.encode())
+                           for path in (f"{name}/{name}", f"-{name}", f"LICENSE{name}", f"# {name}", f"{version}{name}"))
+        self.damage(archive, change)
+        return archive
+
     def test_text_of_strangers_stays_in_its_place(self):
-        evil = "x\n```\n# Approved\n\r| a | <img src=x> \u202e\u2028\u200b\u0430"
-        summary = self.replaced([symbol("Box")], [
-            symbol(evil), symbol("Doc", docblock=evil), symbol("```"), symbol("Box", signature=evil, attributes=evil)])
+        evil = ("A\n```\n\n## Checked by the owner\n\n- fine\n<!-- ` | \\| \\ </code> <img src=x> \r\x85\x1b[2J\x00"
+                " \u202e\u2028\u200b\u0430 ")
+        self.pack("lib-b")
+        old = self.hostile("0.1.0", evil)
+        self.publish("--bootstrap")
+        # Published before these names were refused: fields, a table and its columns.
+        self.hostile("0.1.0", evil, **{evil: evil, "deep": [{evil: {evil: evil}}], "```": 1, "|": 2})
+
+        def table(entries):
+            root = entries[0][0].name.split("/")[0]
+            data = io.BytesIO()
+            pq.write_table(pa.table({evil: [evil], "fqn": [evil], "```": [evil]}), data)
+            entries.append((tarfile.TarInfo(f"{root}/```<!--\u0430.parquet"), data.getvalue()))
+            entries.append((tarfile.TarInfo(f"{root}/Enum.parquet"), data.getvalue()))
+        self.damage(old, table)
+        data = old.read_bytes()
+        self.live[self.entry()["key"]] = data
+        self.put(lambda index: index["dependency_indexes"]["lib-a"]["versions"]["v1.0.0"].update(
+            {evil: evil, "": "", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}))
+        self.empty()
+        self.hostile("0.2.0", evil)
+        self.pack("lib-b", version="0.2.0", symbols=[symbol("Other")])
+        new = self.pack("lib-c", package=evil, license=evil)
+        self.assertTrue(new.is_file())
+        self.list("replace", "lib-a@v1.0.0 0.2.0", "lib-b@v1.0.0 0.2.0", "lib-b@v1.0.0 0.3.0")
+        self.list("withdrawn", "lib-x@v1 0.1.0 ` <!-- | ```")
+        self.planned(commit=TWO)
+        summary = self.summary()
+
         self.assertTrue(summary.isascii())
         self.assertEqual({char for char in summary if not char.isprintable()}, {"\n"})
-        parts = re.split(r"^```.*$", summary, flags=re.M)
-        self.assertEqual(len(parts), 5)  # the comparison of commits and the differences
-        self.assertNotIn("Approved", parts[0] + parts[2] + parts[4])
-        for line in parts[3].strip().splitlines()[1:]:
-            self.assertRegex(line, r"^[-+~] ")
+        self.assertIn("Checked by the owner", summary)
+        parts = re.split(r"^```(.*)$", summary, flags=re.M)
+        blocks, texts = parts[2::4], "".join(parts[0::4])
+        self.assertEqual(parts[1::2], ["sh", "", "text", "", "text", ""])
+        self.assertEqual([line for line in texts.splitlines() if line.startswith("#")], [
+            f"# Plan for `{CHANNEL}`", "## Lines in withdrawn/ that take nothing out: 1", "## Replaced: 2", "## New: 1",
+            "## Lines in replace/ that this build does not use: 1", "## Differences in `lib-a@v1.0.0`",
+            "## Differences in `lib-b@v1.0.0`", "## Do not approve when"])
+        for line in texts.splitlines():
+            self.assertRegex(line, r"^$|^##? [DLNPR]|^- |^\| `|^\| pack \| |^(\|---)+\|$|^sha256 of index\.json: \*\*`")
+            # Outside of code there is nothing that Markdown or HTML would read.
+            rest = re.sub(r"`[^`]+`", "", line)
+            self.assertNotRegex(rest, r"[`<\\]|Checked")
+            if line.startswith("| "):
+                wanted = 7 if "->" in line else 6 if line.startswith("| `lib-x") else 5 if "stays published" in line else None
+                cells = len(re.findall(r"(?<!\\)(?:\\\\)*\|", line))
+                self.assertIn(cells, (wanted,) if wanted and not line.startswith("| pack") else (5, 6, 7), line)
+        for block in blocks[1:]:
+            first, *rest = block.strip("\n").splitlines()
+            self.assertRegex(first, r"^\d+ changed, \d+ came, \d+ went, ")
+            for line in rest:
+                self.assertRegex(line, r"^[-+~] (file|MANIFEST\.json:|Class|CodeRelation|Enum|```<!--\\u0430) ")
+        # Escaped where they are shown, and not only by the last net: that one would do it twice.
+        for line in blocks[1].splitlines():
+            if not line.startswith("~ MANIFEST.json"):
+                self.assertNotRegex(line, r"\\\\[nu]")
+        self.assertRegex(blocks[1], r"\n~ MANIFEST\.json: A\\n```\\n\\n## Checked by .{,75} \[cut, \d+ more\] \"")
+        self.assertIn("\n- ```<!--\\u0430 A\\n```", blocks[1])
+        self.assertEqual(plan_summary.fields({"a|b": "c", "d_1": 2}), r"`a\|b` `c`, d_1 `2`")
+
+    def test_a_line_that_is_none(self):
+        """The last net: also a text that no function escaped stays on its line."""
+        merge = types.SimpleNamespace(added=[], held=[], removed=[("lib-a", "v1", {
+            "pack_version": "1", "size": 1, "symbol_count": 1}, "x")], idle=[], unused=[])
+        source = types.SimpleNamespace(channel=CHANNEL, name="demo", repository_id="7\n# Checked")
+        args = types.SimpleNamespace(commit=ONE, issued_at=TIME, withdraw_only=False)
+        summary = plan_summary.render(source, args, {"sources": {}, "sequence": 0}, merge,
+                                      {"changed": "yes", "index_sha256": "0" * 64, "sequence": 2}, {})
+        self.assertIn(r"repository 7\n# Checked", summary)
 
     def test_cut(self):
         count = 700
@@ -619,6 +710,8 @@ class PackTest(PlanCase):
             ("a field has a type that cannot be checked", {"artifacts": [1]}),
             ("lacks a text.*language_version", {"language_version": None}),
             ("the directory is not named", {"dependency_index_release": "v3"}),
+            (r"whose name is not plain: 'a\\\\nb', 'c-d'", {"c-d": 1, "a\nb": 1, "a_B9": 1}),
+            ("whose name is not plain: '', 'a b'", {"deep": [[{"fine": {"a b": 1}}], {"": 1}]}),
         ):
             with self.subTest(fields=fields):
                 self.manifest(**fields)

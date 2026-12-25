@@ -12,6 +12,7 @@ import argparse
 import collections
 import json
 import pathlib
+import re
 import sys
 
 import pyarrow as pa
@@ -26,6 +27,7 @@ MANIFEST_TEXTS = (
     "dependency_index_id", "dependency_index_release", "flavor", "format", "corpus",
     "generator", "language", "language_version", "pack_version", "built_at",
 )
+PLAIN_NAME = re.compile(r"[A-Za-z0-9_]+")  # of a field in the manifest
 SHOWN = 5  # examples per kind of problem
 
 
@@ -62,6 +64,9 @@ class Checker:
         for field in MANIFEST_TEXTS:
             if not isinstance(manifest.get(field), str) or not manifest[field]:
                 self.report("the manifest lacks a text", field)
+        for field in sorted(set(field_names(manifest))):
+            if not PLAIN_NAME.fullmatch(field):
+                self.report("a field of the manifest whose name is not plain", repr(field))
         parts = ("dependency_index_id", "dependency_index_release", "pack_version")
         if self.pack.resolve().name != "-".join(str(manifest.get(part)) for part in parts):
             self.report("the directory is not named id-release-pack_version", self.pack.name)
@@ -155,6 +160,16 @@ class Checker:
             inside = path.is_file() and path.resolve().is_relative_to(self.source.resolve())
             self.line_counts[file] = len(path.read_bytes().split(b"\n")) if inside else None
         return self.line_counts[file]
+
+
+def field_names(value):
+    """The names of all fields in a JSON value, at every depth."""
+    if isinstance(value, dict):
+        yield from value
+        value = list(value.values())
+    if isinstance(value, list):
+        for one in value:
+            yield from field_names(one)
 
 
 def main():

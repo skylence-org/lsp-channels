@@ -423,7 +423,7 @@ def difference(base_url, pack, scratch):
         old = plan_summary.declarations(unpack(path, scratch / "old"))
     except (ChannelError, plan_summary.Unreadable) as error:
         # To correct a pack that breaks today's rules is what a replacement is for.
-        return [f"The published archive cannot be read, so nothing can be compared: {ascii(str(error))}"]
+        return [f"The published archive cannot be read, so nothing can be compared: {plan_summary.shown(error, 200)}"]
     new = plan_summary.declarations(unpack(pack.path, scratch / "new"))
     return plan_summary.compare(old, new, *(plan_summary.other_files(next((scratch / name).iterdir())) for name in ("old", "new")))
 

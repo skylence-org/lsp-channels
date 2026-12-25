@@ -35,7 +35,7 @@ UTF-8, one JSON object per line. An unknown type or field is an error with the l
 
 - `id`, `release` and `producer_version` become the directory name: letters, digits and `. _ + ~ -`, starting with a letter or digit. A scoped name such as `@scope/name` has to be rewritten by the producer.
 - `built_at` is the time the package was published, RFC 3339 in UTC. The manifest gets it in whole seconds, and every file in the archive has it as its time.
-- `extra` holds further manifest fields. It cannot replace one the writer sets. The index of a channel takes these from the manifest, when they are there, and then each must be a text of 1 to 500 characters: `language`, `license`, `package_version`, `producer_version`, `source_sha256`, `version_match`. It also takes `source_package`, or `package` where that is missing.
+- `extra` holds further manifest fields. It cannot replace one the writer sets, and the validator wants names of letters, digits and `_`, at every depth. The index of a channel takes these from the manifest, when they are there, and then each must be a text of 1 to 500 characters: `language`, `license`, `package_version`, `producer_version`, `source_sha256`, `version_match`. It also takes `source_package`, or `package` where that is missing.
 
 **A symbol** is one declaration at one place. A name declared in three places is three lines.
 

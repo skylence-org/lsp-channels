@@ -6,7 +6,7 @@ For the person who starts a publication or approves one. Everything is done by t
 - The **live index** is the one that clients download now.
 - A **plan** is the next index of a channel with all that belongs to it. Everything is decided in it, before anybody approves.
 
-Its five jobs are Fetch, Plan, Check, Sign and Upload.
+The workflow has five jobs: Fetch, Plan, Check, Sign and Upload.
 
 ## Start a run
 
@@ -19,19 +19,19 @@ Run the workflow Publish on `main` with a source, the id of the run that built i
 | `bootstrap` | the same for a channel that has no index yet |
 | `withdraw` | takes out what `withdrawn/` names, without a build and its `run_id` |
 
-When a build brings nothing new, the run ends well after the job Check, which looks whether that is true. A `withdraw` that takes nothing out fails.
+When the plan of a build changes nothing, the run ends well after the job Check, which looks whether that is true. A build that brings nothing new is not enough for that: its plan still takes out what `withdrawn/` names, and in the mode `publish` it then waits for the approval. A `withdraw` that takes nothing out fails, and so does a `bootstrap` without a pack to publish.
 
-The build has to be a run of `main` that ran on runners of GitHub in every attempt. Its commit may be the last published one or come after it, and any other is refused.
+The build has to be a run of `main` that ran on runners of GitHub in every attempt. Once the source has published, its commit has to be the last published one or come after it, and any other is refused.
 
 ### Correct a release
 
-A published release does not change by itself. Build it with a higher `pack_version` and add a line to `replace/{channel}.txt` that names the release and this `pack_version`. Then publish that build.
+A published release does not change by itself. Build it with a higher `pack_version` and add a line to the list of its channel in `replace/`, for example `replace/ruby/dependency-indexes.txt`. The line names the release and this `pack_version`. Then publish that build.
 
 ### Take a release out
 
-Add its line to `withdrawn/{channel}.txt` and run the mode `withdraw`. It stays out until a corrected pack comes.
+Add its line to the list of its channel in `withdrawn/`, for example `withdrawn/ruby/dependency-indexes.txt`, and run the mode `withdraw`. It stays out until a corrected pack comes.
 
-Neither folder exists yet. [channels.py](../packs/channels.py) describes the lines of both. They are for a release however it is spelled: `lib-demo@1.2` is `lib-demo@v1.2.0`, and two published releases may not be equal that way.
+Neither folder exists yet. A list is named after the whole path of its channel, as in [channels.json](../channels.json). A file with another name, such as `withdrawn/ruby.txt`, stops the plans of every source. [channels.py](../packs/channels.py) describes the lines of both. They are for a release however it is spelled: `lib-demo@1.2` is `lib-demo@v1.2.0`, and two published releases may not be equal that way.
 
 ### After a force push
 
@@ -73,7 +73,7 @@ Something merged here since the plan needs no look: the job Sign stops by itself
 
 ## What has to be set up
 
-Three environments, all for the branch `main` only. No secret belongs to the repository or the organisation, and there is no signing key: the index is signed with the identity of the workflow.
+Three environments, all for the branch `main` only. No secret belongs to the repository or the organisation, and no signing key is kept anywhere: the index is signed with the identity of the workflow.
 
 | environment | variables | secrets | rule |
 |---|---|---|---|
@@ -129,7 +129,7 @@ python packs/check_plan.py --source ruby --index plan/index.json --commit "$comm
 - [channel_index.py](../packs/channel_index.py) plans the next index of a channel, and checks a channel that is live. [signed_index.py](../packs/signed_index.py) has the checks of a signed index.
 - [check_plan.py](../packs/check_plan.py) goes over a plan without opening a pack. [next_index.py](../packs/next_index.py) has the rules that it shares with the plan, and [plan_summary.py](../packs/plan_summary.py) writes what the approver reads.
 
-This repository is the home of these tools. The repositories that build packs copy them from here. No pack is built here, and nothing that a build hands over is run. No language server is here either, and no program for one.
+The packs are made for the skylence language servers, and this repository is the home of these tools. The repositories that build packs copy them from here. No pack is built here, and nothing that a build hands over is run. No language server is here either, and no program for one.
 
 ## Why it is built this way
 

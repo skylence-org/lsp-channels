@@ -31,7 +31,7 @@ There are four channels. A channel is a folder at a public address, with packs a
 
 ## Whom to trust
 
-The index has the sha256, a fingerprint, of every pack, and [publish.yml](.github/workflows/publish.yml) on the branch `main` of this repository signs it with keyless [Sigstore](https://docs.sigstore.dev): there is no secret key, a public service certifies which workflow signed. Nobody else's signature counts, and [SECURITY.md](SECURITY.md) says what this one promises and what it does not.
+The index has the sha256, a fingerprint, of every pack, and [publish.yml](.github/workflows/publish.yml) on the branch `main` of this repository signs it with keyless [Sigstore](https://docs.sigstore.dev): no secret key is kept anywhere, a public service certifies which workflow signed. Nobody else's signature counts, and [SECURITY.md](SECURITY.md) says what this one promises and what it does not.
 
 You can check a channel yourself, with the commands in [docs/verify.md](docs/verify.md).
 

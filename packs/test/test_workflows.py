@@ -122,7 +122,7 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(list(PUBLISH["env"]), ["BASE_URL", "R2_BUCKET"])
         self.assertRegex(PUBLISH["env"]["BASE_URL"], r"\Ahttps://[a-z0-9./-]*[a-z0-9]\Z")
         self.assertRegex(PUBLISH["env"]["R2_BUCKET"], r"\A[a-z0-9][a-z0-9-]*[a-z0-9]\Z")
-        self.assertIn(f"\nBASE_URL={PUBLISH['env']['BASE_URL']}\n", (PACKS.parent / "README.md").read_text())
+        self.assertIn(f"\nBASE_URL={PUBLISH['env']['BASE_URL']}\n", (PACKS.parent / "docs/verify.md").read_text())
         self.assertEqual({name: (job.get("environment"), job["permissions"], job["runs-on"]) for name, job in JOBS.items()}, {
             "fetch": ("fetch", {"contents": "read"}, "ubuntu-24.04"),
             "plan": (None, {"contents": "read"}, "ubuntu-24.04"),

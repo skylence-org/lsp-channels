@@ -14,7 +14,7 @@ from signed_index import utc_time
 
 # GitHub shows nothing of a summary above 1 MiB. So every part has its room, and says
 # what it left out.
-NEW_ROOM = 300_000  # bytes of the table of new packs
+PACKS_ROOM = 300_000  # bytes of the table of new packs, and of that of replaced ones
 ROOM = 80_000  # bytes of each other table
 DIFFERENCES_ROOM = 200_000  # bytes of all differences
 LINES_PER_PACK = 60
@@ -176,10 +176,10 @@ def tables(source, args, base, merge, issued_at, digest, left):
     lines += section("Replaced", (*HEAD, "what else differs"),
                      [[code(pack.id), code(pack.release),
                        *(f"{old} -> {now}" for old, now in zip(of(pack.old), of(pack.entry))),
-                       changed_fields(pack.old, pack.entry)] for pack in replaced])
+                       changed_fields(pack.old, pack.entry)] for pack in replaced], PACKS_ROOM)
     lines += section("New", (*HEAD, "what else the index says"),
                      [[code(pack.id), code(pack.release), *of(pack.entry),
-                       ("" if "license" in pack.entry else "**no licence**, ") + fields(pack.entry)] for pack in new], NEW_ROOM)
+                       ("" if "license" in pack.entry else "**no licence**, ") + fields(pack.entry)] for pack in new], PACKS_ROOM)
     lines += unused(merge)
     lines += ["", "## Do not approve when", "",
               "- you know a later live index than the one named above, by its sequence or its time",

@@ -22,7 +22,7 @@ import next_index  # noqa: E402
 import plan_summary  # noqa: E402
 import write_pack  # noqa: E402
 
-LONG = "```<!--\u0430" + "n" * 100  # the name of a file
+LONG = "```&!--\u0430" + "n" * 100  # the name of a file
 
 
 class PlanTest(PlanCase):
@@ -487,7 +487,7 @@ class SummaryTest(PlanCase):
         """A pack with evil in every name and value that a builder can choose: in fields as well,
         where the names of fields may be anything."""
         path = evil.replace("\\", "").replace("\0", "") + version
-        name = "```|<!--\u0430"  # no line break: such an archive is not unpacked at all
+        name = "```&!--\u0430"  # no line break: such an archive is not unpacked at all
         symbols = [symbol(evil), symbol("```"), symbol("|"), symbol("<!--"),
                    symbol("Box", **{field: evil + version for field in (
                        "fqn", "parent", "signature", "docblock", "attributes", "conditional", "aliasOf")}),
@@ -523,7 +523,7 @@ class SummaryTest(PlanCase):
             root = entries[0][0].name.split("/")[0]
             data = io.BytesIO()
             pq.write_table(pa.table({evil: [evil], "fqn": [evil], "```": [evil]}), data)
-            entries.append((tarfile.TarInfo(f"{root}/```<!--\u0430.parquet"), data.getvalue()))
+            entries.append((tarfile.TarInfo(f"{root}/```&!--\u0430.parquet"), data.getvalue()))
             entries.append((tarfile.TarInfo(f"{root}/Enum.parquet"), data.getvalue()))
         self.damage(old, table)
         data = old.read_bytes()
@@ -564,14 +564,14 @@ class SummaryTest(PlanCase):
             first, *rest = block.strip("\n").splitlines()
             self.assertRegex(first, r"^\d+ changed, \d+ came, \d+ went, ")
             for line in rest:
-                self.assertRegex(line, r"^[-+~] (file|MANIFEST\.json:|Class|CodeRelation|Enum|```<!--\\u0430) ")
+                self.assertRegex(line, r"^[-+~] (file|MANIFEST\.json:|Class|CodeRelation|Enum|```&!--\\u0430) ")
         # Escaped where they are shown, and not only by the last net: that one would do it twice.
         for line in blocks[1].splitlines():
             if not line.startswith("~ MANIFEST.json"):
                 self.assertNotRegex(line, r"\\\\[nu]")
         self.assertRegex(blocks[1], r"\n~ MANIFEST\.json: A\\n```\\n\\n## Checked by .{,75} \[cut, \d+ more\] \"")
-        self.assertIn("\n- ```<!--\\u0430 A\\n```", blocks[1])
-        cut = r"```<!--\\u0430n+ \[cut, \d+ more\], 5 "
+        self.assertIn("\n- ```&!--\\u0430 A\\n```", blocks[1])
+        cut = r"```&!--\\u0430n+ \[cut, \d+ more\], 5 "
         for sign_, version, rest in (("~", "", "-> 5 bytes"), ("+", "0\\.2\\.0", "bytes"), ("-", "0\\.1\\.0", "bytes")):
             self.assertRegex(blocks[1], f"\n{re.escape(sign_)} file {version}{cut}{rest}\n")
         self.assertEqual(plan_summary.fields({"a|b": "c", "d_1": 2}), r"`a\|b` `c`, d_1 `2`")
@@ -795,7 +795,7 @@ class PackTest(PlanCase):
             *(("is no name that every system can write", double(name)) for name in (
                 "MANIFEST.json.", "Class.parquet ", "Class.parquet:x", "a\nb", "Class.parquet\\\\x", "a./b", "a\x7f", "a /b", "a:b/c",
                 "CON", "prn", "aux.txt", "Nul.tar.gz", "nul .txt", "COM1", "com9.txt", "LPT1", "lpt9", "licenses/AUX", "con/a",
-                "aux.d/a", "com\xb9", "CONOUT$")),
+                "aux.d/a", "com\xb9", "CONOUT$", "a<b", "a>b", 'a"b', "a|b", "a?", "*", "a*/b", "a\x01", "a\tb", "a\x1f")),
             ("MANIFEST.json cannot be read", rename("MANIFEST.json", f"{root}/OTHER.json")),
             ("it is empty", lambda entries: entries.clear()),
         ):

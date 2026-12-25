@@ -106,8 +106,8 @@ def unpack(path, folder):
                     if member.isdir() and member.size:
                         # tarfile takes what follows for the next header, not for its content.
                         raise bad(f"{member.name!r} is a folder with a size")
-                    # Windows reads "a:b", "a." and "a " as names of the file a.
-                    if any(not char.isprintable() or char in ":\\" for char in member.name) \
+                    # Windows reads "a:b", "a." and "a " as names of the file a, and writes no name with <>"|?*.
+                    if any(not char.isprintable() or char in ':\\<>"|?*' for char in member.name) \
                             or any(part[-1] in ". " or is_reserved(part) for part in parts):
                         raise bad(f"{member.name!r} is no name that every system can write")
                     if parts[-1].startswith("._"):

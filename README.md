@@ -10,9 +10,28 @@ Each language has a channel, a folder at a public address with an index and the 
 
 - [channels.json](channels.json) says which build may bring which packs into which channel. [packs/channels.py](packs/channels.py) reads it and describes the fields.
 - [packs/write_pack.py](packs/write_pack.py) and [packs/validate_pack.py](packs/validate_pack.py) write a pack and check one.
-- [packs/channel_index.py](packs/channel_index.py) keeps the index of a channel. It still signs with a key file. That will change before the first publication, see below.
+- [packs/fetch_build.py](packs/fetch_build.py) fetches the packs of a build, if the build may be published at all.
+- [packs/channel_index.py](packs/channel_index.py) plans the next index of a channel, and checks a channel that is live. [packs/signed_index.py](packs/signed_index.py) has the checks of a signed index, and [packs/plan_summary.py](packs/plan_summary.py) writes what the approver reads.
+- `withdrawn/{channel}.txt` names releases that leave a channel, `replace/{channel}.txt` those that may get a corrected pack. Neither exists yet. [packs/channels.py](packs/channels.py) describes their lines.
 
 This repository is the home of these tools. The repositories that build packs copy them from here.
+
+### From a build to a plan
+
+Everything is decided before anybody approves, and written down in one folder:
+
+```sh
+# needs Python 3.14
+commit=$(GH_TOKEN=... python packs/fetch_build.py --source ruby --run-id N --base-url "$BASE_URL" --to build)
+python packs/channel_index.py plan --source ruby --packs build --commit "$commit" --base-url "$BASE_URL" \
+  --issued-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --out plan
+```
+
+`plan/` then has the exact bytes to sign, the new archives under their addresses, a sha256 of everything, and `summary.md` for the person who approves. What signs and what uploads decides nothing any more: it compares hashes. `channel_index.py --help` lists the files.
+
+A published release does not change by itself. To correct one, build it with a higher `pack_version` and add a line to `replace/` that names both. To take one out, add its line to `withdrawn/`, and it stays out until a corrected pack comes. That needs no build: `plan --withdraw-only` takes the place of `--packs` and `--commit`.
+
+fetch_build.py refuses a commit that does not come after the last published one. When a force push took that one out of the history of its repository, nothing passes any more. Then a maintainer looks at what the force push changed, and names the lost commit with `--after-force-push COMMIT`. While the commit is still on `main` there, this is refused.
 
 ## What this is not
 
@@ -52,18 +71,25 @@ An old index keeps its good signature, so somebody could give you one from befor
 - `sequence` grows by one with each new index of a channel. Remember the last one you accepted, and refuse a lower one, and the same one with other content.
 - `issued_at` is the time of the plan, in UTC. When it is old, ask whether the channel is still kept up or somebody holds newer ones back.
 
+The same checks as a program, which needs Python 3.9 and cosign, and can fetch and compare packs too. It does not remember the last `sequence` for you:
+
+```sh
+python3 packs/channel_index.py verify --channel ruby/dependency-indexes --base-url "$BASE_URL" --archives gem-rack@v3.2.9
+```
+
 The index has the sha256 of every pack, so compare that with the archive you downloaded. What a good signature means, and what it does not, is in [SECURITY.md](SECURITY.md).
 
 ## Tests
 
-They need cosign 3 and zstd on the `PATH`, and [uv](https://docs.astral.sh/uv/) for the Python packages. They use the network for nothing but the installation, and no bucket.
+They need cosign 3 and zstd on the `PATH`, and [uv](https://docs.astral.sh/uv/) for the Python packages. The network is needed for the installation only: the tests talk to servers on localhost.
 
 ```sh
 uv venv --python 3.14 ~/.cache/lsp-packs/venv        # outside the repository
 uv pip install --python ~/.cache/lsp-packs/venv/bin/python --require-hashes -r packs/requirements.txt
 
-~/.cache/lsp-packs/venv/bin/python -B -m unittest discover -s packs/test    # writer, validator, channels.json
-~/.cache/lsp-packs/venv/bin/python -I packs/test_channel_index.py           # the index, takes minutes
+~/.cache/lsp-packs/venv/bin/python -B -m unittest discover -s packs/test
 ```
 
-Without cosign or zstd the second command leaves most of its tests out and still ends well, so look for `skipped` in its last line. [test.yml](.github/workflows/test.yml) runs both for every pull request, with pinned versions of everything.
+[test.yml](.github/workflows/test.yml) runs them for every pull request, with pinned versions of everything.
+
+In most tests a small program takes the place of cosign, because nobody can make a keyless signature offline. The real cosign runs on a real one, the signed checksums of a GoReleaser release in [packs/test/keyless](packs/test/keyless).

@@ -26,11 +26,14 @@ CHANNEL = "demo/dependency-indexes"
 SIGNED = f"{CHANNEL}/index.signed.json"
 SOURCE = {"repository_id": 7, "workflow": ".github/workflows/build.yml", "artifact": "demo-packs",
           "files": ["COMMIT"], "channel": CHANNEL, "prefixes": ["lib-"], "ids": []}
-CHANNELS = {"demo": SOURCE, "second": {**SOURCE, "repository_id": 8, "artifact": "second-packs", "prefixes": [], "ids": ["demo-std"]}}
+CHANNELS = {"demo": SOURCE, "second": {**SOURCE, "repository_id": 8, "artifact": "second-packs", "prefixes": [], "ids": ["demo-std", "aux.demo"]}}
 ONE, TWO, THREE = "1" * 40, "2" * 40, "3" * 40
+TIME, LATER = "2026-01-31T12:00:00Z", "2026-02-01T12:00:00Z"
 
 COSIGN = f"""#!{sys.executable} -IS
-import hashlib, json, sys
+import hashlib, json, os, sys
+if any(name == "GH_TOKEN" or name.startswith(("AWS_", "R2_")) for name in os.environ):
+    sys.exit("cosign got a secret")
 if sys.argv[1] == "version":
     sys.exit(print("GitVersion:    v3.9.9"))
 assert sys.argv[1] == "verify-blob", sys.argv
@@ -87,7 +90,8 @@ class ToolCase(unittest.TestCase):
         (self.repository / "channels.json").write_text(json.dumps(CHANNELS))
         (self.tmp / "bin").mkdir()
         self.program("cosign", COSIGN)
-        self.env = {**os.environ, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "PYTHONDONTWRITEBYTECODE": "1"}
+        self.env = {**os.environ, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "PYTHONDONTWRITEBYTECODE": "1",
+                    "GH_TOKEN": "x", "AWS_SECRET_ACCESS_KEY": "x", "R2_SECRET_ACCESS_KEY": "x"}
         self.server, self.url = self.serve()
         self.live = self.server.answers
 
@@ -104,7 +108,9 @@ class ToolCase(unittest.TestCase):
         return server, f"http://127.0.0.1:{server.server_address[1]}"
 
     def run_tool(self, name, *args):
-        done = subprocess.run([sys.executable, self.repository / "packs" / name, *map(str, args)], env=self.env,
+        # What reads the work of plan does it without the packages that plan needs.
+        options = ["-S"] if name == "check_plan.py" else []
+        done = subprocess.run([sys.executable, *options, self.repository / "packs" / name, *map(str, args)], env=self.env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
         self.assertNotIn("Traceback", done.stderr)
         return done
@@ -155,3 +161,87 @@ class ToolCase(unittest.TestCase):
     def archive(self, path, tar):
         path.write_bytes(subprocess.run(["zstd", "-qc"], input=tar, capture_output=True, check=True).stdout)
         pathlib.Path(f"{path}.sha256").write_text(hashlib.sha256(path.read_bytes()).hexdigest() + "\n")
+
+
+class PlanCase(ToolCase):
+    def setUp(self):
+        super().setUp()
+        self.out, self.checked = self.tmp / "out", self.tmp / "checked"
+
+    def last_published(self, source):
+        """The commit that fetch_build.py would hand on."""
+        try:
+            return json.loads(base64.b64decode(json.loads(self.live.get(SIGNED))["index"]))["sources"].get(source, "none")
+        except (KeyError, TypeError):
+            return "none"
+
+    def plan(self, *more, commit=ONE, source="demo", folder="packs", issued_at=TIME, published=None):
+        return ["channel_index.py", "plan", "--source", source, "--packs", self.tmp / folder, "--commit", commit,
+                "--published", published or self.last_published(source), "--base-url", self.url, "--issued-at", issued_at,
+                "--out", self.out, *more]
+
+    def check(self, *more, commit=ONE, source="demo", published=None, index=None):
+        return ["check_plan.py", "--source", source, "--index", index or self.out / "index.json", "--commit", commit,
+                "--published", published or self.last_published(source), "--run-id", 5, "--base-url", self.url,
+                "--out", self.checked, *more]
+
+    def only(self, args):
+        """The arguments without those that name a build."""
+        named = [args.index(name) for name in ("--packs", "--commit", "--published", "--run-id") if name in args]
+        return [one for at, one in enumerate(args) if at not in named and at - 1 not in named]
+
+    def planned(self, *more, **options):
+        """What plan and check_plan.py print, as an object."""
+        shutil.rmtree(self.out, ignore_errors=True)
+        shutil.rmtree(self.checked, ignore_errors=True)
+        outputs = dict(line.split("=") for line in self.passes(*self.plan(*more, **options)).splitlines())
+        if outputs["changed"] == "no":
+            return outputs
+        options = {name: value for name, value in options.items() if name in ("commit", "source", "published")}
+        checked = dict(line.split("=") for line in self.passes(*self.check(*more, **options)).splitlines())
+        self.assertEqual((checked["channel"], checked["index_sha256"]), (CHANNEL, outputs["index_sha256"]))
+        self.assertEqual(sorted(path.name for path in self.checked.iterdir()), ["archives", "index.json", "summary.md"])
+        self.assertEqual((self.checked / "index.json").read_bytes(), (self.out / "index.json").read_bytes())
+        archives = (self.checked / "archives").read_bytes()
+        self.assertEqual(checked["archives_sha256"], hashlib.sha256(archives).hexdigest())
+        self.assertEqual(dict(reversed(line.split("  ")) for line in archives.decode().splitlines()),
+                         {str(path.relative_to(self.out)): hashlib.sha256(path.read_bytes()).hexdigest()
+                          for path in (self.out / "archives").rglob("*") if path.is_file()})
+        return {**outputs, **checked}
+
+    def index(self):
+        return json.loads((self.out / "index.json").read_text())
+
+    def entry(self, pack_id="lib-a", release="v1.0.0"):
+        return self.index()["dependency_indexes"][pack_id]["versions"][release]
+
+    def summary(self):
+        """What the person who approves sees: that of check_plan.py, and that of plan."""
+        return "".join(path.read_text() for path in (self.checked / "summary.md", self.out / "summary.md") if path.exists())
+
+    def upload(self):
+        """Puts OUT live, as the jobs sign and upload do."""
+        for path in (self.out / "archives").rglob("*"):
+            if path.is_file():
+                self.live[str(path.relative_to(self.out / "archives"))] = path.read_bytes()
+        self.live[SIGNED] = sign((self.out / "index.json").read_bytes())
+
+    def publish(self, *more, **options):
+        self.planned(*more, **options)
+        self.upload()
+
+    def put(self, change):
+        """Makes the live index another one, signed again."""
+        index = self.index()
+        change(index)
+        self.live[SIGNED] = sign(json.dumps(index).encode())
+
+    def empty(self, folder="packs"):
+        shutil.rmtree(self.tmp / folder, ignore_errors=True)
+        (self.tmp / folder).mkdir()
+
+    def refused(self, message, *more, **options):
+        said = self.refuses(message, *self.plan(*more, **options))
+        self.assertFalse(self.out.exists())
+        self.assertEqual([path.name for path in self.tmp.glob(".plan-*")], [])
+        return said

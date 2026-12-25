@@ -69,6 +69,13 @@ class VersionTest(unittest.TestCase):
         for new, old in (("0.9.0", "0.10.0"), ("0.9.0", "0.9.0"), ("v0.9.0", "0.9.0"), ("0.9.0-rc.1", "0.9.0")):
             self.assertFalse(signed_index.is_higher(new, old))
 
+    def test_two_spellings_of_one_release(self):
+        same = signed_index.release_id
+        for one, other in ((("lib-a", "v1.0.0"), ("Lib-A", "1")), (("a", "1.0-rc.1"), ("a", "V1.0.0rc1")), (("a", "Main"), ("a", "main"))):
+            self.assertEqual(same(*one), same(*other))
+        for one, other in ((("a", "main"), ("a", "nightly")), (("a", "1.0"), ("a", "1.0.post1")), (("a", "1"), ("b", "1"))):
+            self.assertNotEqual(same(*one), same(*other))
+
     def test_what_does_not_count(self):
         for one, other in (("v1.2.0", "1.2.0"), ("1.2", "1.2.0"), ("1.2.0+a", "1.2.0"), ("2.0.0-rc.1", "2.0.0rc1")):
             self.assertEqual(signed_index.version_key(one)[:3], signed_index.version_key(other)[:3])

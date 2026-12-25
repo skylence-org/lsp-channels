@@ -126,12 +126,13 @@ class ListsTest(unittest.TestCase):
         return path
 
     def test_good(self):
-        self.assertEqual((channels.read_withdrawn(self.CHANNEL), channels.read_replace(self.CHANNEL)), ({}, set()))
+        self.assertEqual((channels.read_withdrawn(self.CHANNEL), channels.read_replace(self.CHANNEL)), ({}, {}))
         self.write(f"withdrawn/{self.CHANNEL}.txt", "# why", "", "lib-a@v1 0.1.0 the reason, in words", "demo-std@2 1 x")
         self.write(f"replace/{self.CHANNEL}.txt", "lib-a@v1 0.2.0", "lib-a@v1 0.3.0")
-        self.assertEqual(channels.read_withdrawn(self.CHANNEL),
-                         {("lib-a", "v1"): ("0.1.0", "the reason, in words"), ("demo-std", "2"): ("1", "x")})
-        self.assertEqual(channels.read_replace(self.CHANNEL), {("lib-a", "v1", "0.2.0"), ("lib-a", "v1", "0.3.0")})
+        self.assertEqual(list(channels.read_withdrawn(self.CHANNEL).values()),
+                         [("lib-a", "v1", "0.1.0", "the reason, in words"), ("demo-std", "2", "1", "x")])
+        self.assertEqual(list(channels.read_replace(self.CHANNEL).values()),
+                         [("lib-a", "v1", "0.2.0"), ("lib-a", "v1", "0.3.0")])
         self.assertEqual(channels.read_withdrawn("other/dependency-indexes"), {})
 
     def test_bad_lines(self):
@@ -146,6 +147,11 @@ class ListsTest(unittest.TestCase):
         self.write(f"replace/{self.CHANNEL}.txt", "lib-a@v1 1", "lib-a@v1 1")
         with self.assertRaisesRegex(ChannelError, "line 2: lib-a@v1 is there twice"):
             channels.read_replace(self.CHANNEL)
+        for kind, read, rest in (("withdrawn", channels.read_withdrawn, "1 x"), ("replace", channels.read_replace, "1")):
+            for again in ("lib-A@v1", "lib-a@1", "lib-a@v1.0.0"):
+                self.write(f"{kind}/{self.CHANNEL}.txt", f"lib-a@v1 {rest}", f"{again} {rest}")
+                with self.subTest(kind=kind, again=again), self.assertRaisesRegex(ChannelError, "line 2: .* is there twice"):
+                    read(self.CHANNEL)
         self.write(f"replace/{self.CHANNEL}.txt", "app-a@v1 1")
         with self.assertRaisesRegex(ChannelError, "no source of this channel may bring app-a"):
             channels.read_replace(self.CHANNEL)

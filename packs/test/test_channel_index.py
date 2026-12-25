@@ -15,73 +15,14 @@ import unittest
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from support import CHANNEL, CHANNELS, ONE, PACKS, SIGNED, THREE, TWO, ToolCase, sign, symbol
+from support import CHANNEL, LATER, ONE, SIGNED, THREE, TIME, TWO, PlanCase, sign, symbol
 
-import channel_index  # noqa: E402
 import channels  # noqa: E402
+import next_index  # noqa: E402
 import plan_summary  # noqa: E402
 import write_pack  # noqa: E402
 
-TIME = "2026-01-31T12:00:00Z"
-LATER = "2026-02-01T12:00:00Z"
-
-
-class PlanCase(ToolCase):
-    def setUp(self):
-        super().setUp()
-        self.out = self.tmp / "out"
-
-    def plan(self, *more, commit=ONE, source="demo", folder="packs", issued_at=TIME, out=None):
-        return ["channel_index.py", "plan", "--source", source, "--packs", self.tmp / folder, "--commit", commit,
-                "--base-url", self.url, "--issued-at", issued_at, "--out", out or self.out, *more]
-
-    def planned(self, *more, **options):
-        """What plan prints, as an object, after a check of OUT as the upload has it."""
-        shutil.rmtree(self.out, ignore_errors=True)
-        outputs = dict(line.split("=") for line in self.passes(*self.plan(*more, **options)).splitlines())
-        hashes = (self.out / "hashes").read_bytes()
-        self.assertEqual(outputs["hashes_sha256"], hashlib.sha256(hashes).hexdigest())
-        listed = dict(reversed(line.split("  ")) for line in hashes.decode().splitlines())
-        self.assertEqual(listed, {str(path.relative_to(self.out)): hashlib.sha256(path.read_bytes()).hexdigest()
-                                  for path in self.out.rglob("*") if path.is_file() and path.name != "hashes"})
-        self.assertEqual(outputs["changed"], (self.out / "changed").read_text().strip())
-        return outputs
-
-    def index(self):
-        return json.loads((self.out / "index.json").read_text())
-
-    def entry(self, pack_id="lib-a", release="v1.0.0"):
-        return self.index()["dependency_indexes"][pack_id]["versions"][release]
-
-    def summary(self):
-        return (self.out / "summary.md").read_text()
-
-    def upload(self):
-        """Puts OUT live, as the jobs sign and upload do."""
-        for path in (self.out / "archives").rglob("*"):
-            if path.is_file():
-                self.live[str(path.relative_to(self.out / "archives"))] = path.read_bytes()
-        self.live[SIGNED] = sign((self.out / "index.json").read_bytes())
-
-    def publish(self, *more, **options):
-        self.planned(*more, **options)
-        self.upload()
-
-    def put(self, change):
-        """Makes the live index another one, signed again."""
-        index = self.index()
-        change(index)
-        self.live[SIGNED] = sign(json.dumps(index).encode())
-
-    def empty(self, folder="packs"):
-        shutil.rmtree(self.tmp / folder, ignore_errors=True)
-        (self.tmp / folder).mkdir()
-
-    def refused(self, message, *more, **options):
-        said = self.refuses(message, *self.plan(*more, **options))
-        self.assertFalse(self.out.exists())
-        self.assertEqual([path.name for path in self.tmp.glob(".plan-*")], [])
-        return said
+LONG = "```<!--\u0430" + "n" * 100  # the name of a file
 
 
 class PlanTest(PlanCase):
@@ -99,11 +40,11 @@ class PlanTest(PlanCase):
                 "source_commit": ONE, "source_package": "a", "source_sha256": "ab", "symbol_count": 1,
                 "version_match": "exact"}}}}})
         self.assertEqual((self.out / "archives" / key).read_bytes(), archive.read_bytes())
-        self.assertEqual((self.out / "live").read_text(), "none\n")
+        self.assertEqual(outputs["live"], "none")
         self.assertEqual((outputs["changed"], outputs["sequence"]), ("yes", "1"))
         self.assertEqual(outputs["index_sha256"], hashlib.sha256((self.out / "index.json").read_bytes()).hexdigest())
         self.assertEqual(sorted(path.name for path in self.out.iterdir()),
-                         ["archives", "changed", "hashes", "index.json", "live", "summary.md"])
+                         ["archives", "index.json", "summary.md"])
 
     def test_bootstrap_is_refused(self):
         self.empty()
@@ -120,12 +61,12 @@ class PlanTest(PlanCase):
         live = hashlib.sha256(self.live[SIGNED]).hexdigest()
         self.empty()
         self.pack("lib-b")
-        self.assertEqual(self.planned(commit=TWO, issued_at=LATER)["sequence"], "2")
+        outputs = self.planned(commit=TWO, issued_at=LATER)
+        self.assertEqual((outputs["sequence"], outputs["live"]), ("2", live))
         index = self.index()
         self.assertEqual((index["sequence"], index["issued_at"], index["sources"]), (2, LATER, {"demo": TWO}))
         self.assertEqual(index["dependency_indexes"]["lib-a"], before["dependency_indexes"]["lib-a"])
         self.assertEqual(self.entry("lib-b")["source_commit"], TWO)
-        self.assertEqual((self.out / "live").read_text(), f"{live}\n")
         self.assertEqual(len(list((self.out / "archives").rglob("*.zst"))), 1)
 
     def test_a_cache_with_an_old_index_is_passed(self):
@@ -136,14 +77,13 @@ class PlanTest(PlanCase):
         self.publish()
         new = self.live[SIGNED]
         self.live[SIGNED] = lambda query: new if query else old
-        self.assertEqual(self.planned()["changed"], "no")
+        self.assertEqual(self.planned(published=ONE)["changed"], "no")
 
     def test_nothing_to_do(self):
         self.pack()
         self.publish("--bootstrap")
-        self.assertEqual(self.planned(commit=TWO).keys(), {"changed", "hashes_sha256"})
-        self.assertEqual((self.out / "changed").read_text(), "no\n")
-        self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["changed", "hashes", "summary.md"])
+        self.assertEqual(self.planned(commit=TWO), {"changed": "no"})
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["summary.md"])
         self.assertIn("Nothing to publish", self.summary())
         self.assertNotIn("approve when", self.summary())
 
@@ -202,19 +142,35 @@ class PlanTest(PlanCase):
     def test_arguments(self):
         self.pack()
         self.refused("--commit must be", commit="main")
+        self.refused("--published must be", published="main")
         for issued_at in ("2026-01-31", "2026-99-99T99:99:99Z", "2026-02-30T12:00:00Z", "2999-01-01T00:00:00Z"):
-            self.refused("--issued-at must be", issued_at=issued_at)
+            self.refused("issued_at must be", issued_at=issued_at)
         self.out.mkdir()
         self.refuses("out exists", *self.plan())
         self.assertEqual(list(self.out.iterdir()), [])
 
+    def test_the_commit_that_fetch_compared_with(self):
+        """What is live now has to be what the build was compared with."""
+        self.pack()
+        self.refused("compared the build with 1+ as .* and the live index has none", "--bootstrap", published=ONE)
+        self.publish("--bootstrap", commit=ONE)
+        shutil.rmtree(self.out)
+        # fetch got a 404, or another run was the first to publish.
+        self.refused("compared the build with none as .* index has 1+. Another build was published since", published="none")
+        # Another run published in between.
+        self.pack("lib-b")
+        self.publish(commit=TWO, issued_at=LATER)
+        shutil.rmtree(self.out)
+        self.pack("lib-c")
+        self.refused("compared the build with 1+ as .* index has 2+", published=ONE, issued_at=LATER)
+        self.planned(published=TWO, issued_at=LATER)
 
     def test_time_goes_on(self):
         self.pack()
         self.publish("--bootstrap", issued_at=LATER)
         self.pack("lib-b")
         shutil.rmtree(self.out)
-        self.refused(f"--issued-at is before the {LATER} of the live index", issued_at=TIME)
+        self.refused(f"issued_at is before the {LATER} of the live index", issued_at=TIME)
         self.planned(issued_at=LATER)
 
     def test_an_index_that_nobody_could_read_again(self):
@@ -233,7 +189,17 @@ class PlanTest(PlanCase):
                 self.empty()
                 self.pack(*one)
                 self.pack(*other, symbols=[symbol("Other")], folder="packs/second")
-                self.refused("would share the folder", "--bootstrap")
+                self.refused("would share the folder|two spellings of one release", "--bootstrap")
+
+    def test_two_spellings_of_one_release(self):
+        self.pack(release="v1.0.0")
+        self.publish("--bootstrap")
+        shutil.rmtree(self.out)
+        for pack_id, release in (("lib-a", "1.0"), ("lib-A", "v1.0.0"), ("lib-a", "v1.0.0+second")):
+            with self.subTest(pack_id=pack_id, release=release):
+                self.empty()
+                self.pack(pack_id, release)
+                self.refused("are two spellings of one release; only one of them")
 
 
 class ReplaceAndWithdrawTest(PlanCase):
@@ -312,6 +278,22 @@ class ReplaceAndWithdrawTest(PlanCase):
         self.assertEqual(self.planned()["changed"], "no")
         self.assertIn("Left out, because they are withdrawn: 1", self.summary())
 
+    def test_a_line_spelled_in_another_way(self):
+        for line in ("lib-a@2.0", "lib-A@V2.0.0"):
+            with self.subTest(line):
+                self.list("withdrawn", f"{line} 0.1.0 x")
+                self.planned()
+                self.assertEqual(list(self.index()["dependency_indexes"]["lib-a"]["versions"]), ["v1.0.0"])
+                self.assertNotIn("take nothing out", self.summary())
+        self.upload()
+        self.assertEqual(self.planned()["changed"], "no")
+        self.assertIn("Left out, because they are withdrawn: 1", self.summary())
+        self.list("replace", "lib-A@1 0.2.0")
+        self.correct()
+        self.planned()
+        self.assertEqual(self.entry()["pack_version"], "0.2.0")
+        self.assertNotIn("does not use", self.summary())
+
     def test_withdraw_without_a_pack_folder_entry(self):
         self.empty()
         self.list("withdrawn", f"{self.NAME} 0.1.0 x", "lib-a@v2.0.0 0.1.0 x")
@@ -347,22 +329,20 @@ class ReplaceAndWithdrawTest(PlanCase):
         self.assertNotIn("## Withdrawn", self.summary())
 
     def test_lines_that_take_nothing_out(self):
-        self.list("withdrawn", "lib-a@2.0.0 0.1.0 misspelled", f"{self.NAME} 0.0.9 wrong licence")
+        self.list("withdrawn", "lib-a@v2.0.1 0.1.0 misspelled", f"{self.NAME} 0.0.9 wrong licence")
         self.assertEqual(self.planned()["changed"], "no")
         lines = self.summary().splitlines()
         at = lines.index("## Lines in withdrawn/ that take nothing out: 2")
         self.assertEqual(lines[at + 4:at + 6], [
             "| ~lib-a~ | ~v1.0.0~ | ~0.0.9~ | **~0.1.0~ stays published** | ~wrong licence~ |".replace("~", "`"),
-            "| ~lib-a~ | ~2.0.0~ | ~0.1.0~ | not in the live index | ~misspelled~ |".replace("~", "`")])
+            "| ~lib-a~ | ~v2.0.1~ | ~0.1.0~ | not in the live index | ~misspelled~ |".replace("~", "`")])
         self.pack("lib-b")
         self.planned()
         self.assertLess(self.summary().index("take nothing out"), self.summary().index("## New"))
 
     def test_withdraw_only(self):
         before = self.index()
-        only = [one for one in self.plan("--withdraw-only", issued_at=LATER)]
-        for name in ("--packs", "--commit"):
-            del only[only.index(name):only.index(name) + 2]
+        only = self.only(self.plan("--withdraw-only", issued_at=LATER))
         shutil.rmtree(self.out)
         self.refuses("takes nothing out of the live index: it has no line", *only)
         self.list("withdrawn", f"{self.NAME} 0.0.9 x", "lib-b@v1 0.1.0 x")
@@ -370,6 +350,8 @@ class ReplaceAndWithdrawTest(PlanCase):
         self.assertFalse(self.out.exists())
         self.list("withdrawn", f"{self.NAME} 0.1.0 wrong licence", "lib-b@v1 0.1.0 x")
         self.assertIn("changed=yes\nsequence=2\n", self.passes(*only))
+        shutil.rmtree(self.checked)
+        self.passes(*self.only(self.check("--withdraw-only")))
         index = self.index()
         self.assertEqual((index["sources"], index["issued_at"]), (before["sources"], LATER))
         self.assertEqual(list(index["dependency_indexes"]["lib-a"]["versions"]), ["v2.0.0"])
@@ -378,9 +360,13 @@ class ReplaceAndWithdrawTest(PlanCase):
         self.assertIn("no build: this plan only withdraws", self.summary())
         self.assertIn("take nothing out: 1", self.summary())
         shutil.rmtree(self.out)
-        for more in (["--packs", self.tmp / "packs"], ["--commit", ONE], ["--bootstrap"]):
+        for more in (["--packs", self.tmp / "packs"], ["--commit", ONE], ["--published", ONE], ["--bootstrap"]):
             self.refuses("--withdraw-only stands in place of", *only, *more)
-        self.refuses("--packs and --commit are missing", *(one for one in only if one != "--withdraw-only"))
+        for name in ("--packs", "--commit", "--published"):
+            args = self.plan(issued_at=LATER)
+            at = args.index(name)
+            self.refuses("--packs, --commit, --published are needed", *args[:at], *args[at + 2:])
+        self.refuses("--packs, --commit, --published are needed", *(one for one in only if one != "--withdraw-only"))
         self.live[SIGNED] = None
         self.refuses("has no index", *only)
 
@@ -407,10 +393,34 @@ class SummaryTest(PlanCase):
         self.assertTrue(line.startswith(f"| `lib-a` | `v1.0.0` | `0.1.0` | {size:,} | 2 | "), line)
         shown = {field: value for field, value in self.entry().items()
                  if field not in ("key", "key_immutable", "pack_version", "size", "symbol_count")}
+        self.assertNotIn("no licence", line)
         self.assertEqual(line.split(" | ")[5].removesuffix(" |"), ", ".join(f"{field} `{shown[field]}`" for field in sorted(shown)))
         self.assertIn("license `MIT`", line)
-        self.assertIn("\n## Do not approve when\n\n- you know a later live index", self.summary())
+        for text in ("\n## Do not approve when\n\n- you know a later live index", "- the channel is new by the words above",
+                     "is older than the last published one\n", "- a table is cut: what it does not show is signed all the same"):
+            self.assertIn(text, self.summary())
+        self.assertIn(f"- source `demo`, repository 7, run 5, commit `{ONE}`\n", self.summary())
+        self.assertIn("actions/runs/5 --jq", self.summary())
+        # Each of the two summaries says whose word it is.
+        self.assertIn("is the word of the job Plan", (self.checked / "summary.md").read_text())
+        self.assertIn(f"index.json: `{outputs['index_sha256']}`\n\nNo other job opens the packs. That these 1 are good",
+                      (self.out / "summary.md").read_text())
         self.assertIn("nothing of this source was published before", self.summary())
+
+    def test_a_pack_without_a_licence(self):
+        self.pack()
+        self.planned("--bootstrap")
+        self.assertRegex(self.summary(), r"\n\| `lib-a` .* \| \*\*no licence\*\*, language `demo`")
+
+    def test_a_lost_commit(self):
+        self.pack()
+        self.publish("--bootstrap")
+        self.pack("lib-b")
+        self.planned(commit=TWO)
+        shutil.rmtree(self.checked)
+        self.refuses("--lost-commit names 3+, but the published commit is 1+", *self.check("--lost-commit", THREE, commit=TWO))
+        self.passes(*self.check("--lost-commit", ONE, commit=TWO))
+        self.assertTrue(self.summary().startswith(f"**lost_commit was given, `{ONE}`: nobody checked"))
 
     def test_comparison_of_commits(self):
         self.pack()
@@ -485,7 +495,7 @@ class SummaryTest(PlanCase):
         relation = {"type": "relation", "relType": sorted(write_pack.RELATION_TYPES)[0], "fromName": evil, "fromFile": path, "fromLine": 1,
                     "toName": evil + version, "reason": evil}
         archive = self.pack(version=version, symbols=[*symbols, relation], package=evil + version,
-                            **{field: evil + version for field in channel_index.MANIFEST_FIELDS if field not in (
+                            **{field: evil + version for field in next_index.MANIFEST_FIELDS if field not in (
                                 "language", "producer_version")})
 
         def change(entries):
@@ -496,7 +506,7 @@ class SummaryTest(PlanCase):
                                                                  "producer_version", "flavor", "format")}
                     entries[number] = member, json.dumps({**json.loads(content), **texts, **fields}).encode()
             entries.extend((tarfile.TarInfo(f"{root}/{path}"), version.encode())
-                           for path in (f"{name}/{name}", f"-{name}", f"LICENSE{name}", f"# {name}", f"{version}{name}"))
+                           for path in (f"{name}/{name}", f"-{name}", f"LICENSE{name}", f"# {name}", LONG, version + LONG))
         self.damage(archive, change)
         return archive
 
@@ -537,11 +547,12 @@ class SummaryTest(PlanCase):
         blocks, texts = parts[2::4], "".join(parts[0::4])
         self.assertEqual(parts[1::2], ["sh", "", "text", "", "text", ""])
         self.assertEqual([line for line in texts.splitlines() if line.startswith("#")], [
-            f"# Plan for `{CHANNEL}`", "## Lines in withdrawn/ that take nothing out: 1", "## Replaced: 2", "## New: 1",
-            "## Lines in replace/ that this build does not use: 1", "## Differences in `lib-a@v1.0.0`",
-            "## Differences in `lib-b@v1.0.0`", "## Do not approve when"])
+            f"# To sign for `{CHANNEL}`", "## Lines in withdrawn/ that take nothing out: 1", "## Replaced: 2", "## New: 1",
+            "## Lines in replace/ that this build does not use: 1", "## Do not approve when",
+            f"# In the packs for `{CHANNEL}`", "## Differences in `lib-a@v1.0.0`", "## Differences in `lib-b@v1.0.0`"])
         for line in texts.splitlines():
-            self.assertRegex(line, r"^$|^##? [DLNPR]|^- |^\| `|^\| pack \| |^(\|---)+\|$|^sha256 of index\.json: \*\*`")
+            self.assertRegex(line, r"^$|^##? [DILNRT]|^- |^\| `|^\| pack \| |^(\|---)+\|$|^sha256 of index\.json: |"
+                                   r"^This job made the index |^No other job opens the packs\. ")
             # Outside of code there is nothing that Markdown or HTML would read.
             rest = re.sub(r"`[^`]+`", "", line)
             self.assertNotRegex(rest, r"[`<\\]|Checked")
@@ -560,6 +571,9 @@ class SummaryTest(PlanCase):
                 self.assertNotRegex(line, r"\\\\[nu]")
         self.assertRegex(blocks[1], r"\n~ MANIFEST\.json: A\\n```\\n\\n## Checked by .{,75} \[cut, \d+ more\] \"")
         self.assertIn("\n- ```<!--\\u0430 A\\n```", blocks[1])
+        cut = r"```<!--\\u0430n+ \[cut, \d+ more\], 5 "
+        for sign_, version, rest in (("~", "", "-> 5 bytes"), ("+", "0\\.2\\.0", "bytes"), ("-", "0\\.1\\.0", "bytes")):
+            self.assertRegex(blocks[1], f"\n{re.escape(sign_)} file {version}{cut}{rest}\n")
         self.assertEqual(plan_summary.fields({"a|b": "c", "d_1": 2}), r"`a\|b` `c`, d_1 `2`")
 
     def test_a_line_that_is_none(self):
@@ -567,10 +581,12 @@ class SummaryTest(PlanCase):
         merge = types.SimpleNamespace(added=[], held=[], removed=[("lib-a", "v1", {
             "pack_version": "1", "size": 1, "symbol_count": 1}, "x")], idle=[], unused=[])
         source = types.SimpleNamespace(channel=CHANNEL, name="demo", repository_id="7\n# Checked")
-        args = types.SimpleNamespace(commit=ONE, issued_at=TIME, withdraw_only=False)
-        summary = plan_summary.render(source, args, {"sources": {}, "sequence": 0}, merge,
-                                      {"changed": "yes", "index_sha256": "0" * 64, "sequence": 2}, {})
-        self.assertIn(r"repository 7\n# Checked", summary)
+        args = types.SimpleNamespace(commit=ONE, run_id=5, lost_commit=None, withdraw_only=False)
+        base = {"sources": {}, "sequence": 0}
+        self.assertIn(r"repository 7\n# Checked", plan_summary.tables(source, args, base, merge, TIME, "0" * 64))
+        merge.added.append(next_index.Pack("lib-a", "v1", {}, None, {}))
+        self.assertIn(r"~ a\n# Checked", plan_summary.findings(source, base, TIME, merge, "0" * 64, 1,
+                                                               {("lib-a", "v1"): ["~ a\n# Checked"]}))
 
     def test_cut(self):
         count = 700
@@ -603,7 +619,7 @@ class SummaryTest(PlanCase):
     def test_github_shows_the_biggest_summary(self):
         def pack(number, old):
             entry = {"pack_version": "0.2.0", "size": 1, "symbol_count": 1, "license": "x" * 500}
-            return channel_index.Pack(f"lib-{number:0116}", "v1", entry, None, entry if old else None)
+            return next_index.Pack(f"lib-{number:0116}", "v1", entry, None, entry if old else None)
 
         many = 5000
         merge = types.SimpleNamespace(
@@ -611,16 +627,20 @@ class SummaryTest(PlanCase):
             removed=[("lib-a", "v1", pack(1, None).entry, "x" * 5000)] * many,
             idle=[("lib-a", "v1", "0.1.0", None, "x" * 5000)] * many, unused=[("lib-a", "v1", "0.1.0", None)] * many)
         source = channels.find_source("ruby")
-        args = types.SimpleNamespace(commit=ONE, issued_at=TIME, withdraw_only=False)
-        summary = plan_summary.render(
-            source, args, {"sources": {}, "sequence": 1, "issued_at": TIME}, merge,
-            {"changed": "yes", "index_sha256": "0" * 64, "sequence": 2},
-            {(one.id, one.release): ["y" * 5000] * 100 for one in merge.added})
+        args = types.SimpleNamespace(commit=ONE, run_id=5, lost_commit=None, withdraw_only=False)
+        base = {"sources": {}, "sequence": 1, "issued_at": TIME}
+        summary = plan_summary.tables(source, args, base, merge, TIME, "0" * 64)
+        findings = plan_summary.findings(source, base, TIME, merge, "0" * 64, many,
+                                         {(one.id, one.release): ["y" * 5000] * 100 for one in merge.added})
+        self.assertLess(len(findings.encode()), 1 << 20)
+        self.assertRegex(findings, r"the differences of \d+ more packs are not shown")
+        self.assertIn("more rows are not shown", findings)
         self.assertLess(len(summary.encode()), 1 << 20)
         self.assertIn("## Do not approve when", summary)
         self.assertIn(f"**{many} new, {many} replaced, {many} withdrawn**", summary[:400])
-        self.assertEqual(summary.count("more rows are not shown"), 6)
-        self.assertRegex(summary, r"the differences of \d+ more packs are not shown")
+        self.assertEqual(summary.count("more rows are not shown"), 5)
+        shown = len(re.findall(r"^\| `lib-\d+` \| `v1` \| `0.2.0` \| 1 ", summary, re.M))
+        self.assertIn(f"\n**[cut: {many - shown} more rows are not shown]**\n", summary.split("## New: ")[1])
 
     def test_an_old_archive_that_cannot_be_compared(self):
         self.pack()
@@ -706,6 +726,10 @@ class PackTest(PlanCase):
             ("source_package in MANIFEST.json must be a text", {"source_package": 5}),
             ("package in MANIFEST.json must be a text", {"package": "x" * 501}),
             ("language_version in MANIFEST.json must be a text", {"language_version": "x" * 501}),
+            ("licence in MANIFEST.json must be a text", {"licence": ""}),
+            ("license and licence in MANIFEST.json are two names", {"licence": "MIT", "license": "ISC"}),
+            ("package_version and version in MANIFEST.json are two names", {"version": "1", "package_version": "2"}),
+            ("source_package and package in MANIFEST.json are two names", {"package": "a", "source_package": "b"}),
             ("a field has a type that cannot be checked", {"contents": 5}),
             ("a field has a type that cannot be checked", {"artifacts": [1]}),
             ("lacks a text.*language_version", {"language_version": None}),
@@ -716,6 +740,15 @@ class PackTest(PlanCase):
             with self.subTest(fields=fields):
                 self.manifest(**fields)
                 self.refused(message, "--bootstrap")
+
+    def test_other_names_of_fields(self):
+        for more in ({}, {"license": "MIT", "package_version": "1.2", "source_package": "a"}):
+            self.manifest(licence="MIT", version="1.2", package="a", **more)
+            self.planned("--bootstrap")
+            entry = self.entry()
+            self.assertEqual([entry.get(name) for name in ("license", "package_version", "source_package")], ["MIT", "1.2", "a"])
+            self.assertFalse(entry.keys() & {"licence", "version", "package"})
+            self.assertIn("license `MIT`", self.summary())
 
     def test_text_of_strangers_in_an_error(self):
         self.manifest(contents=["x\n::error::y\u202e"])
@@ -760,7 +793,9 @@ class PackTest(PlanCase):
             ("is there twice", double("manifest.json")),
             ("is there twice", double("MANIFEST.json")),
             *(("is no name that every system can write", double(name)) for name in (
-                "MANIFEST.json.", "Class.parquet ", "Class.parquet:x", "a\nb", "Class.parquet\\\\x", "a./b", "a\x7f")),
+                "MANIFEST.json.", "Class.parquet ", "Class.parquet:x", "a\nb", "Class.parquet\\\\x", "a./b", "a\x7f", "a /b", "a:b/c",
+                "CON", "prn", "aux.txt", "Nul.tar.gz", "nul .txt", "COM1", "com9.txt", "LPT1", "lpt9", "licenses/AUX", "con/a",
+                "aux.d/a", "com\xb9", "CONOUT$")),
             ("MANIFEST.json cannot be read", rename("MANIFEST.json", f"{root}/OTHER.json")),
             ("it is empty", lambda entries: entries.clear()),
         ):
@@ -768,9 +803,33 @@ class PackTest(PlanCase):
                 self.damage(self.pack(), change)
                 self.refused(message, "--bootstrap")
 
+    def test_a_folder_with_a_size(self):
+        """tarfile does not skip the content of a folder, and stops there: nobody would see it."""
+        archive = self.pack()
+        tar = subprocess.run(["zstd", "-dcq", archive], capture_output=True, check=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(tar)) as opened:
+            last = opened.getmembers()[-1]
+        end = last.offset_data + (last.size + 511) // 512 * 512
+        member = tarfile.TarInfo(f"{self.ROOT}/licenses")
+        member.type = tarfile.DIRTYPE
+        for size, hidden in ((0, b""), (4096, b"hidden".ljust(4096, b"x")), (4096, bytes(4096)), (1, b"x".ljust(512, b"\0"))):
+            member.size = size
+            self.archive(archive, tar[:end] + member.tobuf() + hidden + bytes(1024))
+            with self.subTest(size=size):
+                if size:
+                    self.refused("licenses' is a folder with a size", "--bootstrap")
+                else:
+                    self.planned("--bootstrap")
+                    shutil.rmtree(self.out)
+
+    def test_a_pack_that_is_named_like_a_device(self):
+        self.pack("aux.demo", folder="second")
+        self.refused("'aux.demo-v1.0.0-0.1.0' is no name that every system", "--bootstrap", source="second", folder="second")
+
     def test_names_that_are_fine(self):
         def change(entries):
-            for name in ("LICENSE of X (2).txt", "LICEN\xc7A", ".hidden", "deep/er/NOTICE"):
+            for name in ("LICENSE of X (2).txt", "LICEN\xc7A", ".hidden", "deep/er/NOTICE", "auxiliary", "con-1", "com10", "com0x",
+                         "x.con", "console.txt", "lpt"):
                 entries.append((tarfile.TarInfo(f"{self.ROOT}/{name}"), b"text"))
         self.damage(self.pack(), change)
         self.planned("--bootstrap")

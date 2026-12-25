@@ -1,32 +1,35 @@
 #!/usr/bin/env python3
 """Plans the next index of a channel, and checks a channel that is live.
 
-    channel_index.py plan --source NAME --packs DIR --commit SHA --base-url URL
-                          --issued-at TIME --out OUT [--bootstrap]
+    channel_index.py plan --source NAME --packs DIR --commit SHA --published SHA|none
+                          --base-url URL --issued-at TIME --out OUT [--bootstrap]
     channel_index.py plan --source NAME --withdraw-only --base-url URL
                           --issued-at TIME --out OUT
     channel_index.py verify --channel C --base-url URL [--archives ID@RELEASE ...]
 
 plan reads the live index of the source's channel, adds the packs in DIR to it
-and writes everything that is left to sign and to upload into the new folder OUT:
+and writes into the new folder OUT:
 
-    changed        yes, or no when the live channel has all of this already
     index.json     the bytes to sign
     archives/      the new archives, each under its address in the bucket
-    live           sha256 of the live index.signed.json, or none
-    summary.md     for the person who approves
-    hashes         sha256 of every other file in OUT, for sha256sum -c
+    summary.md     what it found in the packs
 
-Without a change there is no index.json, no live and no archives. On stdout plan
-prints lines for $GITHUB_OUTPUT: changed, hashes_sha256, and with a change also
-sequence and index_sha256.
+Without a change there is only summary.md. On stdout plan prints lines for
+$GITHUB_OUTPUT: changed (yes or no), and with a change also sequence and
+index_sha256.
+
+plan opens files that strangers made, so nobody signs on its word alone:
+check_plan.py goes over index.json in another job, and what it writes is for the
+person who approves.
+
+--published is the commit that fetch_build.py compared the build with, or none. When
+the live index has another one by now, plan refuses.
 
 A published release does not change, unless replace/{channel}.txt names it with
-the pack_version of the new pack, and that is higher. The old archive stays in the bucket for
-clients that still have the old index. What withdrawn/{channel}.txt names leaves
-the index, and --withdraw-only does that without a build. channels.py describes
-both lists. Fields of the index that are not
-known here stay as they are.
+the pack_version of the new pack, and that is higher. The old archive stays in the
+bucket for clients that still have the old index. What withdrawn/{channel}.txt names
+leaves the index, and --withdraw-only does that without a build. channels.py describes
+both lists. Fields of the index that are not known here stay as they are.
 
 verify is for everybody: it reads the channel as a client does. --archives also
 downloads the archives of these releases and compares their sha256.
@@ -38,9 +41,6 @@ requirements.txt.
 """
 
 import argparse
-import collections
-import copy
-import datetime
 import json
 import os
 import pathlib
@@ -51,32 +51,17 @@ import tarfile
 import tempfile
 
 from channels import find_source, read_replace, read_withdrawn
+from next_index import (
+    ARCHIVE_SUFFIX, MANIFEST_FIELDS, MAX_VALUE, Merge, Pack, archive_key, check_arguments, is_reserved, is_text, next_index,
+    read_base,
+)
 from signed_index import (
-    CHANNEL, COMMIT, MAX_INDEX, NAME, ChannelError, download, is_higher, one_line, parse_index, parse_json,
-    read_live, releases, sha256, utc_time, version_key,
+    CHANNEL, NAME, ChannelError, download, one_line, parse_json, read_live, releases, sha256,
 )
 
-ARCHIVE_SUFFIX = ".tar.zst"
 MAX_UNPACKED = 1 << 30  # bytes of one pack
 MAX_MEMBERS = 100_000  # files and folders of one pack
 MAX_TEXT = 256 << 20  # bytes of the values in the tables of one pack
-MAX_VALUE = 500  # characters of a text that goes into the index
-# Taken from the manifest into the entry as they are, when it has them.
-MANIFEST_FIELDS = ("language", "license", "package_version", "producer_version", "source_sha256", "version_match")
-# What this tool writes into an entry. On a replacement no old value of these stays.
-ENTRY_FIELDS = {
-    "key", "key_immutable", "language_version", "pack_version", "sha256", "size", "source_commit",
-    "source_package", "symbol_count", *MANIFEST_FIELDS,
-}
-
-# old: the entry this pack replaces, or None
-Pack = collections.namedtuple("Pack", "id release entry path old")
-
-
-def archive_key(channel, pack_id, release, digest):
-    return f"{channel}/{pack_id}/{release}/{pack_id}-{release}-{digest[:12]}{ARCHIVE_SUFFIX}"
-
-
 def decompress(path, out):
     """Writes what is in an archive to out, as a client reads it: one frame of zstd,
     with a window that every decoder has room for."""
@@ -118,9 +103,12 @@ def unpack(path, folder):
                         raise bad(f"{member.name!r} is not inside the one root folder {root!r}")
                     if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE) or member.issparse():
                         raise bad(f"{member.name!r} is neither a file nor a folder")
+                    if member.isdir() and member.size:
+                        # tarfile takes what follows for the next header, not for its content.
+                        raise bad(f"{member.name!r} is a folder with a size")
                     # Windows reads "a:b", "a." and "a " as names of the file a.
                     if any(not char.isprintable() or char in ":\\" for char in member.name) \
-                            or any(part[-1] in ". " for part in parts):
+                            or any(part[-1] in ". " or is_reserved(part) for part in parts):
                         raise bad(f"{member.name!r} is no name that every system can write")
                     if parts[-1].startswith("._"):
                         raise bad(f"{member.name!r} is macOS metadata (set COPYFILE_DISABLE=1 for tar)")
@@ -207,9 +195,6 @@ def read_pack(path, source, commit):
     def is_name(value):
         return isinstance(value, str) and NAME.fullmatch(value)
 
-    def is_text(value):
-        return isinstance(value, str) and 0 < len(value) <= MAX_VALUE
-
     a_text = f"a text of 1 to {MAX_VALUE} characters"
     a_name = "a name of letters, digits and . _ + ~ -"
     pack_id = need("dependency_index_id", is_name, a_name)
@@ -229,13 +214,14 @@ def read_pack(path, source, commit):
         "symbol_count": need("symbol_count", lambda value: type(value) is int and value > 0,
                              "a number above 0 (leave a pack without symbols out)"),
     }
-    for field in MANIFEST_FIELDS:
-        if field in manifest:
-            entry[field] = need(field, is_text, a_text)
-    # Pack writers know it under either name.
-    package = "source_package" if "source_package" in manifest else "package"
-    if manifest.get(package):
-        entry["source_package"] = need(package, is_text, a_text)
+    for field, other in MANIFEST_FIELDS.items():
+        # Pack writers know some of them under another name.
+        names = [name for name in (field, other) if name in manifest]
+        if len(names) == 2 and manifest[field] != manifest[other]:
+            raise ChannelError(f"{path.name}: {field} and {other} in MANIFEST.json are two names for one thing, and "
+                               "differ; build the pack again")
+        if names:
+            entry[field] = need(names[0], is_text, a_text)
     return Pack(pack_id, release, entry, path, None)
 
 
@@ -270,65 +256,6 @@ def find_packs(folder, source, commit):
     return [packs[key] for key in sorted(packs)]
 
 
-class Merge:
-    """What the packs and the two lists of the channel do to its live index."""
-
-    def __init__(self, base, packs, withdrawn, replace):
-        self.index = copy.deepcopy(base)
-        self.added, self.held, self.unused = [], [], []
-        known = releases(base)
-        for key, (version, _) in withdrawn.items():
-            if key in known and not is_higher(known[key]["pack_version"], version):
-                del self.index["dependency_indexes"][key[0]]["versions"][key[1]]
-        for pack in packs:
-            key = pack.id, pack.release
-            name, version = f"{pack.id}@{pack.release}", pack.entry["pack_version"]
-            old = known.get(key)
-            if key in withdrawn and not is_higher(version, withdrawn[key][0]):
-                self.held.append(pack)
-                continue
-            if old is not None and old["sha256"] == pack.entry["sha256"]:
-                continue
-            if (*key, version) not in replace and (old is not None or key in withdrawn):
-                raise ChannelError(f"{name} is {'published with other bytes' if old else 'withdrawn'}, and a release "
-                                   "does not change by itself; build a new release, or correct this one with a "
-                                   f"higher pack_version and the line \"{name} PACK_VERSION\" in replace/")
-            if old is not None and not is_higher(version, old["pack_version"]):
-                raise ChannelError(f"{name}: the new pack has the pack_version {version}, which is not higher than "
-                                   f"the published {old['pack_version']}; build it with a newer pack writer")
-            if old is not None and pack.entry["key"] == old["key"]:
-                raise ChannelError(f"{name}: the new archive would get the address of the published one, because both "
-                                   "sha256 start alike; build the pack again with another pack_version")
-            versions = self.index["dependency_indexes"].setdefault(pack.id, {"versions": {}})["versions"]
-            kept = {field: value for field, value in (old or {}).items() if field not in ENTRY_FIELDS}
-            versions[pack.release] = {**kept, **pack.entry}
-            self.added.append(pack._replace(old=old))
-        listed = releases(self.index)
-        self.removed = [(*key, known[key], withdrawn[key][1]) for key in sorted(known.keys() - listed.keys())]
-        # Lines that did nothing here: (pack id, release, pack_version of the line, the
-        # published one or None, and for withdrawn/ the reason).
-        now = {key: entry["pack_version"] for key, entry in listed.items()}
-        gone = {key[:2] for key in self.removed} | {(pack.id, pack.release) for pack in self.held}
-        self.idle = [(*key, version, now.get(key), reason) for key, (version, reason) in sorted(withdrawn.items())
-                     if key not in gone]
-        self.unused = [(*key, version, now.get(tuple(key))) for *key, version in sorted(replace)
-                       if tuple(key) not in now or is_higher(version, now[tuple(key)])]
-        for pack_id in {pack.id for pack in self.added} | {key[0] for key in self.removed}:
-            pack = self.index["dependency_indexes"][pack_id]
-            if pack["versions"]:
-                pack["latest"] = max(pack["versions"], key=version_key)
-            else:
-                del self.index["dependency_indexes"][pack_id]
-
-        # A client installs a pack into this folder, and a second one would push it out.
-        folders = {}
-        for name in listed:
-            twin = folders.setdefault("-".join(name).lower(), name)
-            if twin != name:
-                raise ChannelError(f"{'@'.join(twin)} and {'@'.join(name)} would share the folder {'-'.join(name)} "
-                                   "at a client; name one of them differently")
-
-
 def write_out(out, files, archives):
     """Makes the folder in one step, so that a failure leaves no half of it."""
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -340,75 +267,48 @@ def write_out(out, files, archives):
             target = scratch / "archives" / key
             target.parent.mkdir(parents=True)
             shutil.copyfile(path, target)
-        written = sorted(path for path in scratch.rglob("*") if path.is_file())
-        hashes = "".join(f"{sha256(path.read_bytes())}  {path.relative_to(scratch).as_posix()}\n" for path in written)
-        (scratch / "hashes").write_text(hashes, encoding="ascii")
         scratch.chmod(0o755)
         scratch.rename(out)
     except BaseException:
         shutil.rmtree(scratch, ignore_errors=True)
         raise
-    return sha256(hashes.encode())
 
 
 def plan(args):
-    import plan_summary  # needs pyarrow, which verify does without
+    import plan_summary
 
-    if args.withdraw_only and (args.packs or args.commit or args.bootstrap):
-        raise ChannelError("--withdraw-only stands in place of --packs and --commit, and goes with no --bootstrap")
-    if not args.withdraw_only and not (args.packs and args.commit):
-        raise ChannelError("--packs and --commit are missing, or --withdraw-only in their place")
-    if args.commit and not COMMIT.fullmatch(args.commit):
-        raise ChannelError("--commit must be the 40 digits of a commit")
-    issued_at, now = utc_time(args.issued_at), datetime.datetime.now(datetime.timezone.utc)
-    if issued_at is None or issued_at > now + datetime.timedelta(minutes=5):
-        raise ChannelError("--issued-at must be a time like 2026-01-31T12:00:00Z, and not in the future")
+    check_arguments(args, "packs", "commit", "published")
     if args.out.exists():
         raise ChannelError(f"{args.out} exists; give a new folder")
     source = find_source(args.source)
-    channel = source.channel
-    live = read_live(args.base_url, channel, fresh=True)
-    if live is None and not args.bootstrap:
-        raise ChannelError(f"{channel} has no index at --base-url. When it is a new channel, add --bootstrap")
-    if live is not None and args.bootstrap:
-        raise ChannelError(f"{channel} has an index, so --bootstrap is refused: it would start the channel again")
-    base = live.index if live else {"dependency_indexes": {}, "sequence": 0, "sources": {}}
-    if live is not None and issued_at < utc_time(base["issued_at"]):
-        raise ChannelError(f"--issued-at is before the {base['issued_at']} of the live index")
-
+    live, base = read_base(args, source, args.issued_at)
     packs = [] if args.withdraw_only else find_packs(args.packs, source, args.commit)
-    merge = Merge(base, packs, read_withdrawn(channel), read_replace(channel))
+    merge = Merge(base, packs, read_withdrawn(source.channel), read_replace(source.channel))
     changed = bool(merge.added or merge.removed)
     if live is None and not merge.added:
         raise ChannelError("there is no pack to publish, and a new channel does not start empty")
     if args.withdraw_only and not merge.removed:
-        lines = "; ".join(f"{pack_id}@{release} up to {version}, but {f'{live} is published' if live else 'it is not there'}"
-                          for pack_id, release, version, live, _ in merge.idle)
-        raise ChannelError(f"withdrawn/{channel}.txt takes nothing out of the live index: {lines or 'it has no line'}")
+        lines = "; ".join(f"{pack_id}@{release} up to {version}, but {f'{now} is published' if now else 'it is not there'}"
+                          for pack_id, release, version, now, _ in merge.idle)
+        raise ChannelError(f"withdrawn/{source.channel}.txt takes nothing out of the live index: {lines or 'it has no line'}")
 
-    files, outputs = {"changed": b"yes\n" if changed else b"no\n"}, {"changed": "yes" if changed else "no"}
+    files, outputs = {}, {"changed": "yes" if changed else "no"}
     if changed:
-        merge.index.update(channel=channel, sequence=base["sequence"] + 1, issued_at=args.issued_at,
-                           sources=base["sources"] if args.withdraw_only else {**base["sources"], source.name: args.commit})
-        data = (json.dumps(merge.index, indent=2, sort_keys=True) + "\n").encode("utf-8")
-        parse_index(data, channel)
-        # In base64 and with its bundle it has to be readable for the next plan.
-        if len(data) * 4 // 3 + (1 << 20) > MAX_INDEX:
-            raise ChannelError(f"the index would have {len(data)} bytes, and signed that is more than a client reads")
-        files["index.json"] = data
-        files["live"] = f"{live.digest if live else 'none'}\n".encode()
-        outputs.update(sequence=merge.index["sequence"], index_sha256=sha256(data))
+        files["index.json"] = next_index(source, args, args.issued_at, base, merge)
+        outputs.update(sequence=base["sequence"] + 1, index_sha256=sha256(files["index.json"]))
     with tempfile.TemporaryDirectory() as scratch:
         differences = {(pack.id, pack.release): difference(args.base_url, pack, pathlib.Path(scratch))
                        for pack in merge.added if pack.old is not None}
-    files["summary.md"] = plan_summary.render(source, args, base, merge, outputs, differences).encode("utf-8")
-    outputs["hashes_sha256"] = write_out(args.out, files, {pack.entry["key"]: pack.path for pack in merge.added})
+    files["summary.md"] = plan_summary.findings(source, base, args.issued_at, merge, outputs.get("index_sha256"),
+                                                len(packs), differences).encode("utf-8")
+    write_out(args.out, files, {pack.entry["key"]: pack.path for pack in merge.added})
     for name, value in outputs.items():
         print(f"{name}={value}")
 
 
 def difference(base_url, pack, scratch):
     """The declarations that a replacement changes, or why nobody can tell, as lines of text."""
+    import pack_differences  # needs pyarrow, which verify does without
     import plan_summary
 
     data = download(base_url, pack.old["key"], pack.old["size"])
@@ -420,12 +320,12 @@ def difference(base_url, pack, scratch):
     path = scratch / f"old{ARCHIVE_SUFFIX}"
     path.write_bytes(data)
     try:
-        old = plan_summary.declarations(unpack(path, scratch / "old"))
-    except (ChannelError, plan_summary.Unreadable) as error:
+        old = pack_differences.declarations(unpack(path, scratch / "old"))
+    except (ChannelError, pack_differences.Unreadable) as error:
         # To correct a pack that breaks today's rules is what a replacement is for.
         return [f"The published archive cannot be read, so nothing can be compared: {plan_summary.shown(error, 200)}"]
-    new = plan_summary.declarations(unpack(pack.path, scratch / "new"))
-    return plan_summary.compare(old, new, *(plan_summary.other_files(next((scratch / name).iterdir())) for name in ("old", "new")))
+    new = pack_differences.declarations(unpack(pack.path, scratch / "new"))
+    return pack_differences.compare(old, new, *(pack_differences.other_files(next((scratch / name).iterdir())) for name in ("old", "new")))
 
 
 def verify(args):
@@ -462,8 +362,9 @@ def main():
     one.add_argument("--source", required=True, metavar="NAME", help="a source in channels.json")
     one.add_argument("--packs", type=pathlib.Path, metavar="DIR", help="the packs of its build")
     one.add_argument("--commit", metavar="SHA", help="the commit they were built from")
+    one.add_argument("--published", metavar="SHA", help="the commit fetch_build.py compared with, or none")
     one.add_argument("--withdraw-only", action="store_true",
-                     help="in place of --packs and --commit: only take out what withdrawn/ names")
+                     help="in place of these three: only take out what withdrawn/ names")
     one.add_argument("--issued-at", required=True, metavar="TIME", help="now, in UTC, as 2026-01-31T12:00:00Z")
     one.add_argument("--out", required=True, type=pathlib.Path, metavar="OUT", help="a folder that does not exist yet")
     one.add_argument("--bootstrap", action="store_true", help="start a channel that has no index yet")

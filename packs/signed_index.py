@@ -31,6 +31,7 @@ import datetime
 import hashlib
 import http.client
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -114,6 +115,12 @@ def is_higher(new, old):
     return version_key(new)[:3] > version_key(old)[:3]
 
 
+def release_id(pack_id, release):
+    """The same for two spellings of one release: 1.0 and v1.0.0, lib-a and Lib-A."""
+    key = version_key(release)
+    return pack_id.lower(), key[:3] if key[1] else release.lower()
+
+
 def parse_json(data, what):
     def refuse_constant(name):
         raise ValueError(f"{name} is not JSON")
@@ -175,9 +182,12 @@ def releases(index):
 
 
 def run(argv):
-    """(exit code, stdout, stderr) of a command that cannot ask anything."""
+    """(exit code, stdout, stderr) of a command that cannot ask anything, and gets no
+    token and no key of ours."""
+    env = {name: value for name, value in os.environ.items()
+           if name not in ("GH_TOKEN", "GITHUB_TOKEN") and not name.startswith(("AWS_", "R2_"))}
     try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT, env=env)
     except FileNotFoundError:
         raise ChannelError(f"{argv[0]} is not installed or not on PATH; install it") from None
     except subprocess.TimeoutExpired:

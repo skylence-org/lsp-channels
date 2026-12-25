@@ -29,6 +29,9 @@ releases that may get another archive, each with the one pack_version it is for:
 
     lib-demo@v1.2.0 0.2.0
 
+A line is for the release, however it is spelled: upper and lower case count as the
+same, and lib-demo@1.2 is lib-demo@v1.2.0. See release_id in signed_index.py.
+
 Empty lines, and lines that start with #, do not count. A line can stay after its
 work is done, and the next correction of the release gets a line of its own.
 """
@@ -38,7 +41,7 @@ import itertools
 import pathlib
 import re
 
-from signed_index import CHANNEL, NAME, ChannelError, parse_json
+from signed_index import CHANNEL, NAME, ChannelError, parse_json, release_id
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WORKFLOW = re.compile(r"\.github/workflows/[A-Za-z0-9_-][A-Za-z0-9._-]*\.ya?ml")
@@ -117,9 +120,9 @@ def find_source(name):
     return sources[name]
 
 
-def read_list(folder, pattern, channel, sources, once):
-    """The lines of folder/{channel}.txt, each as its parts. The first parts, as many
-    as once says, may not be there twice."""
+def read_list(folder, pattern, channel, sources, versions):
+    """The lines of folder/{channel}.txt: release_id, and pack_version too when versions
+    is true -> the parts of the line. No two lines may have the same."""
     names = {f"{source.channel}.txt" for source in sources.values()}
     for path in sorted(folder.rglob("*")):
         # A list under a misspelled name would be a withdrawal that nobody misses.
@@ -135,21 +138,22 @@ def read_list(folder, pattern, channel, sources, once):
         match = pattern.fullmatch(line)
         if not match:
             raise ChannelError(f"{where} does not have the form that channels.py describes")
-        pack_id, release = match.groups()[:2]
+        pack_id, release, version = match.groups()[:3]
         if not any(source.channel == channel and source.may_bring(pack_id) for source in sources.values()):
             raise ChannelError(f"{where}: no source of this channel may bring {pack_id}")
-        if match.groups()[:once] in found:
+        key = (release_id(pack_id, release), version) if versions else release_id(pack_id, release)
+        if key in found:
             raise ChannelError(f"{where}: {pack_id}@{release} is there twice")
-        found[match.groups()[:once]] = match.groups()
-    return found.values()
+        found[key] = match.groups()
+    return found
 
 
 def read_withdrawn(channel):
-    """(pack id, release) -> (the highest pack_version that is withdrawn, the reason)"""
-    lines = read_list(ROOT / "withdrawn", WITHDRAWN, channel, read_channels(), 2)
-    return {(pack_id, release): (version, reason) for pack_id, release, version, reason in lines}
+    """release_id -> (pack id, release, the highest pack_version that is withdrawn, the reason)"""
+    return read_list(ROOT / "withdrawn", WITHDRAWN, channel, read_channels(), False)
 
 
 def read_replace(channel):
-    """The (pack id, release, pack_version) that may take the place of another archive."""
-    return set(read_list(ROOT / "replace", REPLACE, channel, read_channels(), 3))
+    """(release_id, pack_version) -> (pack id, release, pack_version) of what may take the
+    place of another archive"""
+    return read_list(ROOT / "replace", REPLACE, channel, read_channels(), True)

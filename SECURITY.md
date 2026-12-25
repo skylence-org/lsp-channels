@@ -8,7 +8,7 @@ Please report it in private, with [Report a vulnerability](https://github.com/sk
 
 Nothing is published yet. From the first publication on, a valid signature of `.github/workflows/publish.yml` on `main` means that
 
-- each pack in the index was built by a workflow that [channels.json](channels.json) lists for this channel, and passed the checks in this repository
+- each pack in the index was built by a workflow that [channels.json](channels.json) lists for this channel, on a runner of GitHub, and passed the checks in this repository
 - a maintainer approved the publication, and what was approved is what is signed, to the byte.
 
 It is good for the index of a channel and the packs it lists, and for nothing else. **Never accept it for a program.** No program is published from here, so one that comes with a signature of this repository is a reason to report.

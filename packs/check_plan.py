@@ -11,7 +11,8 @@ makes the index once more: from the live one, which it reads itself, withdrawn/ 
 replace/. It refuses FILE when that gives other bytes. Each of those entries has to be
 one that the source may bring, for the commit of the build, under the address that
 goes with its sha256. And DIR, what fetch_build.py left, has to have the archive, with
-this name, size and sha256.
+this name, size and sha256. An archive that withdrawn/ names is refused under any id and
+release that its name can be read as.
 
 When there is no FILE, plan says that nothing changes. That is refused when withdrawn/
 takes something out, or when DIR has an archive that is neither live nor withdrawn.
@@ -30,8 +31,8 @@ texts in its entry. The new folder OUT gets
 
 and without a change only summary.md. On stdout it prints lines for $GITHUB_OUTPUT:
 changed (yes or no), and with a change channel, index_sha256, archives_sha256, and
-live, the sha256 of the live index.signed.json, or none. On stderr it says what the
-index changes, for the log.
+live, the sha256 of the live index.signed.json, or none. On stderr it names each new,
+replaced and withdrawn release and gives the numbers, for the log.
 
 It needs cosign 3, and nothing but the standard library of Python.
 """
@@ -46,8 +47,8 @@ import sys
 import plan_summary
 from channels import find_source, read_replace, read_withdrawn
 from next_index import (
-    ARCHIVE_SUFFIX, ENTRY_FIELDS, MANIFEST_FIELDS, Merge, Pack, archive_key, check_arguments, is_reserved, is_text,
-    next_index, read_base,
+    ARCHIVE_SUFFIX, ENTRY_FIELDS, MANIFEST_FIELDS, PACK_VERSION, Merge, Pack, archive_key, check_arguments, is_reserved,
+    is_text, next_index, read_base,
 )
 from signed_index import MAX_INDEX, NAME, ChannelError, is_higher, one_line, parse_index, release_id, releases, sha256
 
@@ -58,8 +59,8 @@ def new_pack(source, commit, pack_id, release, entry):
         if not condition:
             raise ChannelError(f"the plan has an entry for {pack_id!r} {release!r} that is new or changed, and {wanted}")
 
-    need(NAME.fullmatch(pack_id) and NAME.fullmatch(release) and NAME.fullmatch(entry["pack_version"]),
-         "its names are not made of letters, digits and . _ + ~ -")
+    need(NAME.fullmatch(pack_id) and NAME.fullmatch(release), "its names are not made of letters, digits and . _ + ~ -")
+    need(PACK_VERSION.fullmatch(entry["pack_version"]), "its pack_version is not made of letters, digits and . _ + ~")
     need(source.may_bring(pack_id), f"the source {source.name} may not bring it")
     need(not is_reserved(f"{pack_id}-{release}"), "Windows cannot have a folder of its name")
     need(entry.get("source_commit") == commit, f"it is not from the commit {commit}")
@@ -92,17 +93,15 @@ def read_build(folder):
     return files
 
 
-def held_back(name, withdrawn):
-    """The key of the line in withdrawn/ that keeps an archive out of the index, or None.
-    Its name can be read in more than one way, since a pack id has a - in it too."""
-    parts = name.removesuffix(ARCHIVE_SUFFIX).split("-")
-    for first in range(1, len(parts) - 1):
-        for second in range(first + 1, len(parts)):
-            pack_id, release, version = ("-".join(some) for some in (parts[:first], parts[first:second], parts[second:]))
-            line = withdrawn.get(release_id(pack_id, release))
-            if line and not is_higher(version, line[2]):
-                return release_id(pack_id, release)
-    return None
+def withdrawn_lines(name, withdrawn):
+    """(release_id, pack_version, whether that is above the line) for each line of
+    withdrawn/ that an archive can be meant by. Where the id ends in its name and the
+    release begins is not known here, so every place counts."""
+    *parts, version = name.removesuffix(ARCHIVE_SUFFIX).split("-")
+    for end in range(1, len(parts)):
+        key = release_id("-".join(parts[:end]), "-".join(parts[end:]))
+        if key in withdrawn:
+            yield key, version, is_higher(version, withdrawn[key][2])
 
 
 def not_built(source, index, build, left):
@@ -110,15 +109,18 @@ def not_built(source, index, build, left):
     the build brings no release of, and the number of releases that it does not bring of
     the others. left is as in plan_summary.Build."""
     digests = {digest for _, digest in build.values()}
-    # What a line in withdrawn/ keeps out of the index is built all the same.
+    # What a line in withdrawn/ keeps out of the index is built all the same. And a file
+    # that nobody gives a reason for counts for every id that it can be of.
     brought = {why[0] for _, why in left if why}
+    unknown = tuple(name.lower() for name, why in left if not why)
     missing = collections.Counter()
     for (pack_id, _), entry in releases(index).items():
         if entry["sha256"] in digests:
             brought.add(pack_id.lower())
         elif source.may_bring(pack_id):
             missing[pack_id] += 1
-    gone = {pack_id: number for pack_id, number in missing.items() if pack_id.lower() not in brought}
+    gone = {pack_id: number for pack_id, number in missing.items()
+            if pack_id.lower() not in brought and not any(name.startswith(f"{pack_id.lower()}-") for name in unknown)}
     return gone, sum(missing.values()) - sum(gone.values())
 
 
@@ -139,14 +141,14 @@ def check(args):
         planned = parse_index(data, source.channel)
         issued_at = planned["issued_at"]
     live, base = read_base(args, source, issued_at)
-    withdrawn = read_withdrawn(source.channel)
+    withdrawn, replace = read_withdrawn(source.channel), read_replace(source.channel)
 
     known = releases(base)
     packs = [new_pack(source, args.commit, *key, entry) for key, entry in sorted(releases(planned or base).items())
              if known.get(key) != entry]
     if args.withdraw_only and packs:
         raise ChannelError(f"the plan only withdraws, and still has another entry for {packs[0].id}@{packs[0].release}")
-    merge = Merge(base, packs, withdrawn, read_replace(source.channel))
+    merge = Merge(base, packs, withdrawn, replace)
     if planned:
         if not (merge.added or merge.removed):
             raise ChannelError("the plan changes no pack, so there is nothing to sign")
@@ -161,8 +163,12 @@ def check(args):
         if build.get(name) != (pack.entry["size"], pack.entry["sha256"]):
             raise ChannelError(f"the plan has an entry for {pack.id}@{pack.release}, and the build has no {name} with its "
                                "size and its sha256")
+        # As Merge asks it of the id and the release that plan gives: a corrected pack needs both.
+        if not all(higher and (key, version) in replace for key, version, higher in withdrawn_lines(name, withdrawn)):
+            raise ChannelError(f"the plan has an entry for {pack.id}@{pack.release}, and withdrawn/ names {name}")
     listed = {entry["sha256"] for entry in releases(merge.index).values()}
-    left = [(name, held_back(name, withdrawn)) for name, (_, digest) in build.items() if digest not in listed]
+    left = [(name, next((key for key, _, higher in withdrawn_lines(name, withdrawn) if not higher), None))
+            for name, (_, digest) in build.items() if digest not in listed]
     # Merge knows only the entries of the plan, and not what a line keeps out of the build.
     merge.idle = [line for line in merge.idle if release_id(*line[:2]) not in dict(left).values()]
     if not planned:
@@ -175,7 +181,7 @@ def check(args):
     gone, older = not_built(source, merge.index, build, left) if args.build else (None, 0)
     found = plan_summary.Build(left, gone, older)
     args.out.mkdir(parents=True)
-    said = plan_summary.counts(merge, found)
+    said = plan_summary.log(merge) + plan_summary.counts(merge, found)
     if planned:
         archives = "".join(f"{pack.entry['sha256']}  archives/{pack.entry['key']}\n" for pack in merge.added).encode()
         (args.out / "index.json").write_bytes(data)

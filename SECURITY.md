@@ -15,10 +15,10 @@ It is good for the index of a channel and the packs it lists, and for nothing el
 
 ## What rests on one job alone
 
-A pack holds text of strangers, and one job has to open it to check it. That job has no secret and cannot sign. If somebody took it over with a hostile pack, it could not bring in an archive that the build does not have, or touch a pack of another source, and an archive that it left out would be named to the approver. But these are its word, and nobody checks them again:
+A pack holds text of strangers, and one job has to open it to check it. That job has no secret and cannot sign. If somebody took it over with a hostile pack, it could not bring in an archive that the build does not have, bring back one that `withdrawn/` names, or touch a pack of another source, and an archive that it left out would be named to the approver. But these are its word, and nobody checks them again:
 
 - that a pack is valid: that it unpacks safely, has the right form, and stays below the limits
-- what the index says about a new pack beside its id, release, `pack_version`, size, sha256 and commit: the number of declarations, the licence, the language, and the other texts from its manifest. Id, release and `pack_version` are joined in the name of the archive, and where one ends in it is the word of this job too
+- what the index says about a new pack beside its id, release, `pack_version`, size, sha256 and commit: the number of declarations, the licence, the language, and the other texts from its manifest. Id and release are joined with a `-` in the name of the archive and may have one themselves, so where the id ends is the word of this job too. For an archive that `withdrawn/` can mean, every place counts
 - the text of the differences between a replaced pack and the old one, which the approver reads.
 
 So a client has to unpack a pack as carefully as if nobody had looked at it.

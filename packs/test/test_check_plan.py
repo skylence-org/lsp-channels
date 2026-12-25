@@ -70,6 +70,7 @@ class CheckTest(PlanCase):
         """The approver compares with the log, since plan can write any summary."""
         shutil.rmtree(self.checked)
         self.assertEqual(self.run_tool(*self.check(commit=TWO)).stderr,
+                         "new: lib-new v1.0.0 0.1.0\nreplaced: lib-a v1.0.0 0.1.0 -> 0.2.0\nwithdrawn: lib-a v2.0.0 0.1.0\n"
                          "1 new, 1 replaced, 1 withdrawn, 0 of the build left out, 1 live packs not built any more, "
                          "0 older releases of the others. To sign: index.json with the sha256 "
                          f"{self.outputs['index_sha256']}\n")
@@ -121,6 +122,54 @@ class CheckTest(PlanCase):
                       "| **`lib-a-v2.0.0-0.2.0.tar.zst`** | **nobody says why** |\n"
                       "| **`lib-gone-v1.0.0-0.1.0.tar.zst`** | **nobody says why** |\n"
                       "| **`lib-a-v2.0.0-0.1.0.tar.zst`** | withdrawn/ names it |\n", (self.checked / "summary.md").read_text())
+
+        # lib-c is live, and one of the files may be of it.
+        self.assertIn(", 1 live packs not built any more, 0 older", done.stderr)
+        self.pack("lib-c", release="v9.0.0")
+        shutil.rmtree(self.checked)
+        done = self.run_tool(*self.check(commit=TWO))
+        self.assertIn("4 of the build left out, 0 live packs not built any more, 1 older", done.stderr)
+        self.assertNotIn("## Live, but", (self.checked / "summary.md").read_text())
+
+    def called(self, archive, pack_id, release, version):
+        """Adds an archive of the build to an index, under names that a plan can invent."""
+        def change(index):
+            data = archive.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            key = f"{CHANNEL}/{pack_id}/{release}/{pack_id}-{release}-{digest[:12]}.tar.zst"
+            entry = {**at(index, "lib-new"), "sha256": digest, "size": len(data), "key": key, "key_immutable": key,
+                     "pack_version": version}
+            index["dependency_indexes"][pack_id] = {"latest": release, "versions": {release: entry}}
+        return change
+
+    def test_a_withdrawn_archive_under_another_name(self):
+        self.list("withdrawn", "lib-a@v2.0.0 0.1.0 wrong", "lib-foo-BAR@2.0 0.1.0 steals keys")
+        old = self.pack("lib-foo-bar", release="v2.0.0")
+        refused = r"entry for {}, and withdrawn/ names lib-foo-bar-v2\.0\.0-{}\.tar\.zst".format
+        self.tampered(refused("lib-foo@bar-v2.0.0", "0.1.0"), self.called(old, "lib-foo", "bar-v2.0.0", "0.1.0"))
+        # Built again it is above the line, and replace/ does not say that it is corrected.
+        new = self.pack("lib-foo-bar", release="v2.0.0", version="0.2.0")
+        self.tampered(refused("lib-foo@bar-v2.0.0", "0.2.0"), self.called(new, "lib-foo", "bar-v2.0.0", "0.2.0"))
+        right = self.called(new, "lib-foo-bar", "v2.0.0", "0.2.0")
+        self.tampered("lib-foo-bar@v2.0.0 is withdrawn", right)
+        self.list("replace", "lib-a@v1.0.0 0.2.0", "lib-foo-bar@v2.0.0 0.2.0")
+        right(self.good)
+        (self.tmp / "right.json").write_bytes(written(self.good))
+        self.passes(*self.check(commit=TWO, index=self.tmp / "right.json"))
+        # And when the corrected one is withdrawn as well, its line in replace/ is still there.
+        self.good["dependency_indexes"].pop("lib-foo-bar")
+        self.list("withdrawn", "lib-a@v2.0.0 0.1.0 wrong", "lib-foo-bar@v2.0.0 0.2.0 still steals keys")
+        self.tampered(refused("lib-foo@bar-v2.0.0", "0.2.0"), self.called(new, "lib-foo", "bar-v2.0.0", "0.2.0"))
+
+    def test_a_pre_release_that_is_called_the_release(self):
+        archive = self.pack("lib-b", release="v1.0.0-rc.1")
+        self.tampered("lib-b' 'v1.0.0' that is new or changed, and its pack_version is not made of",
+                      self.called(archive, "lib-b", "v1.0.0", "rc.1-0.1.0"))
+        # Nor is it withdrawn with the release.
+        self.upload()
+        self.list("withdrawn", "lib-a@v2.0.0 0.1.0 wrong", "lib-b@v1.0.0 0.1.0 wrong")
+        self.refuses("nothing changes, and that is wrong: lib-b-v1.0.0-rc.1-0.1.0.tar.zst is not live$",
+                     *self.check(commit=TWO, index=self.tmp / "none.json"))
 
     def test_packs_that_are_not_built_any_more(self):
         """lib-c is live, and the build has only lib-a and lib-new. demo-std is of another source."""

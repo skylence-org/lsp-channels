@@ -11,7 +11,7 @@ backticks. So none of it can end the block, hide or look like a part of the summ
 import collections
 import re
 
-from signed_index import utc_time
+from signed_index import one_line, utc_time
 
 # GitHub shows nothing of a summary above 1 MiB. So every part has its room, and says
 # what it left out.
@@ -144,6 +144,22 @@ def counts(merge, build):
     return said
 
 
+def log(merge):
+    """A line for the log for each release that changes, all of them. It begins with a word
+    of ours, and one_line takes out what a runner looks for elsewhere in a line."""
+    lines = {"new": [], "replaced": [], "withdrawn": []}
+    for pack in merge.added:
+        version = pack.entry["pack_version"]
+        if pack.old is None:
+            lines["new"].append((pack.id, pack.release, version))
+        else:
+            lines["replaced"].append((pack.id, pack.release, f"{pack.old['pack_version']} -> {version}"))
+    for pack_id, release, entry, _ in merge.removed:
+        lines["withdrawn"].append((pack_id, release, entry["pack_version"]))
+    return "".join(one_line(f"{what}: {' '.join(shown(text, WIDTH) for text in one)}") + "\n"
+                   for what, ones in lines.items() for one in sorted(ones))
+
+
 def nothing(source, base, merge, issued_at, build):
     """The summary of check_plan.py when there is nothing to sign, as Markdown."""
     lines = [f"# Nothing to publish for {code(source.channel)}", "",
@@ -209,7 +225,7 @@ def tables(source, args, base, merge, issued_at, digest, build):
               "- a line above says that a release stays published, and it was meant to go",
               "- a pack that was withdrawn before is under New, and nobody corrected it",
               "- lost_commit was given, and you know of no force push",
-              "- the log of the job Check does not name the same sha256 and the same numbers: only that job can write it",
+              "- the log of the job Check does not name the same sha256, numbers and releases: only that job can write it",
               "- this is another attempt of the run than the one you read",
               "- another plan of this channel is approved already: reject this one"]
     return text(lines)

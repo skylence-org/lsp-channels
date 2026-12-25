@@ -261,7 +261,7 @@ class ReplaceAndWithdrawTest(PlanCase):
 
     def test_replace_needs_a_higher_pack_version(self):
         shutil.rmtree(self.out)
-        for version in ("0.1.0", "0.0.9", "0.1.0-rc.1", "v0.1.0"):
+        for version in ("0.1.0", "0.0.9", "0.1.0rc.1", "v0.1.0"):
             self.correct(version)
             self.list("replace", f"{self.NAME} {version}")
             self.refused(f"the pack_version {version}, which is not higher than the published 0.1.0")
@@ -647,6 +647,17 @@ class SummaryTest(PlanCase):
         shown = len(re.findall(r"^\| `lib-\d+` \| `v1` \| `0.2.0` \| 1 ", summary, re.M))
         self.assertIn(f"\n**[cut: {many - shown} more rows are not shown]**\n", summary.split("## New: ")[1])
 
+    def test_the_log_gives_no_command(self):
+        bad = "##[error]x\n::error::\u2028::stop-commands::x\u202e"
+        entry = {"pack_version": bad}
+        merge = types.SimpleNamespace(added=[next_index.Pack(f"lib-{n:04}", "v1", {"pack_version": "0.2.0"}, None, old)
+                                             for n in range(700) for old in (None, entry)], removed=[(bad, bad, entry, "x")])
+        lines = plan_summary.log(merge).split("\n")
+        self.assertEqual([lines[0], lines[699], lines[1401:]], ["new: lib-0000 v1 0.2.0", "new: lib-0699 v1 0.2.0", [""]])
+        for line in lines[:-1]:
+            self.assertRegex(line, "^(new|replaced|withdrawn): [ -~]+$")
+            self.assertNotIn("##[", line)
+
     def test_an_old_archive_that_cannot_be_compared(self):
         self.pack()
         self.publish("--bootstrap")
@@ -813,6 +824,10 @@ class PackTest(PlanCase):
         for path in (archive, pathlib.Path(f"{archive}.sha256")):
             path.rename(path.with_name(path.name.replace("0.1.0", "0.1.1")))
         self.refused("has to be named after its folder, lib-a-v1.0.0-0.1.0", "--bootstrap")
+
+    def test_a_pack_version_with_a_dash(self):
+        self.pack(version="rc.1-0.1.0")
+        self.refused("pack_version in MANIFEST.json must be a name of letters, digits and . _ [+] ~, without a -", "--bootstrap")
 
     def test_a_folder_with_a_size(self):
         """tarfile does not skip the content of a folder, and stops there: nobody would see it."""

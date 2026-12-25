@@ -16,6 +16,9 @@ from signed_index import (
 )
 
 ARCHIVE_SUFFIX = ".tar.zst"
+# A NAME without a -. An archive is named id-release-pack_version, and an id and a release
+# may have a - themselves. So at least the end of the name can be read in one way only.
+PACK_VERSION = re.compile("[A-Za-z0-9][A-Za-z0-9._+~]*")
 MAX_VALUE = 500  # characters of a text that goes into the index
 # Taken from the manifest into the entry, when it has them: the name in the index, and
 # another name that the manifest may use.

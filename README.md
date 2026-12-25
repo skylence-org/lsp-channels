@@ -17,7 +17,7 @@ There are four channels. A channel is a folder at a public address, with packs a
 | ruby | gems from RubyGems | https://packs.skylence.be/ruby/dependency-indexes/index.signed.json | live |
 | python | packages from PyPI, and the standard library of Python | https://packs.skylence.be/python/dependency-indexes/index.signed.json | live |
 | typescript | packages from npm | https://packs.skylence.be/typescript/dependency-indexes/index.signed.json | live |
-| jvm | Java packages from Maven, and the JDK | https://packs.skylence.be/jvm/dependency-indexes/index.signed.json | live |
+| jvm | Java packages from Maven | https://packs.skylence.be/jvm/dependency-indexes/index.signed.json | live |
 
 **live** means that you can download it.
 

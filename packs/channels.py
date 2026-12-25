@@ -1,0 +1,88 @@
+"""Reads channels.json: which build may bring which packs into which channel.
+
+The file is an object with one entry per source, by name. A source is one build
+of one repository, and several can fill one channel:
+
+    repository_id   the number of the repository at GitHub, which outlives a rename
+    workflow        the path of the build workflow in that repository
+    artifact        the name of the artifact with the packs
+    channel         the folder of the channel, for example demo/dependency-indexes
+    prefixes, ids   the packs it may bring: ids that start with one of the
+                    prefixes, and these whole ids
+
+Every field is required and no other is allowed. No pack id may belong to two
+sources of one channel, no two sources may share an artifact, and no channel may
+lie inside another. Upper and lower case count as the same in this, because many
+disks do not tell them apart.
+"""
+import collections
+import itertools
+import pathlib
+import re
+
+from channel_index import CHANNEL, NAME, ChannelError, parse_json
+
+CHANNELS = pathlib.Path(__file__).resolve().parents[1] / "channels.json"
+WORKFLOW = re.compile(r"\.github/workflows/[A-Za-z0-9_-][A-Za-z0-9._-]*\.ya?ml")
+
+
+class Source(collections.namedtuple("Source", "name repository_id workflow artifact channel prefixes ids")):
+    def may_bring(self, pack_id):
+        return pack_id in self.ids or pack_id.startswith(self.prefixes)
+
+
+def read_source(name, entry):
+    def need(condition, wanted):
+        if not condition:
+            raise ChannelError("source %r: %s" % (name, wanted))
+
+    def matches(pattern, value):
+        return isinstance(value, str) and pattern.fullmatch(value)
+
+    need(matches(NAME, name), "the name must be letters, digits and . _ + ~ -")
+    need(isinstance(entry, dict), "must be an object")
+    fields = set(Source._fields) - {"name"}
+    need(entry.keys() == fields, "must have the fields %s and no other" % ", ".join(sorted(fields)))
+    need(type(entry["repository_id"]) is int and entry["repository_id"] > 0, "repository_id must be a number above 0")
+    need(matches(WORKFLOW, entry["workflow"]), "workflow must be the path of a file in .github/workflows/")
+    need(matches(NAME, entry["artifact"]), "artifact must be letters, digits and . _ + ~ -")
+    need(matches(CHANNEL, entry["channel"]), "channel must be a path of names, without an empty part, . or ..")
+    for field in ("prefixes", "ids"):
+        need(isinstance(entry[field], list) and all(matches(NAME, one) for one in entry[field]),
+             "%s must be a list of names" % field)
+    need(entry["prefixes"] or entry["ids"], "prefixes and ids are both empty")
+    return Source(**dict(entry, name=name, prefixes=tuple(entry["prefixes"]), ids=tuple(entry["ids"])))
+
+
+def overlap(one, other):
+    """A prefix or an id of one source that the other may bring too, or None."""
+    for a, b in ((one, other), (other, one)):
+        prefixes, ids = [tuple(text.lower() for text in texts) for texts in (b.prefixes, b.ids)]
+        for text in a.prefixes + a.ids:
+            if text.lower() in ids or text.lower().startswith(prefixes):
+                return text
+    return None
+
+
+def nested(one, other):
+    """Whether two different channels are one folder, or one is inside the other."""
+    short, long = sorted((one.lower() + "/", other.lower() + "/"), key=len)
+    return one != other and long.startswith(short)
+
+
+def read_channels(path=CHANNELS):
+    """The sources of the file, by name."""
+    found = parse_json(pathlib.Path(path).read_bytes(), str(path))
+    if not isinstance(found, dict):
+        raise ChannelError("%s must be an object" % path)
+    sources = {name: read_source(name, entry) for name, entry in found.items()}
+    for one, other in itertools.combinations(sources.values(), 2):
+        if (one.repository_id, one.workflow, one.artifact) == (other.repository_id, other.workflow, other.artifact):
+            raise ChannelError("%s and %s are the same artifact" % (one.name, other.name))
+        if nested(one.channel, other.channel):
+            raise ChannelError("the channels %s and %s are one folder, or one is inside the other"
+                               % (one.channel, other.channel))
+        shared = overlap(one, other) if one.channel == other.channel else None
+        if shared:
+            raise ChannelError("%s and %s may both bring %s into %s" % (one.name, other.name, shared, one.channel))
+    return sources

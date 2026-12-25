@@ -1,0 +1,24 @@
+{
+  "ruby": {
+    "repository_id": 1509999548,
+    "workflow": ".github/workflows/build-packs.yml",
+    "artifact": "ruby-packs",
+    "channel": "ruby/dependency-indexes",
+    "prefixes": ["gem-"],
+    "ids": []
+  },
+  "python": {
+    "repository_id": 1509999303,
+    "workflow": ".github/workflows/build-packs.yml",
+    "artifact": "packs",
+    "channel": "python/dependency-indexes",
+    "prefixes": ["pypi-"],
+    "ids": [
+      "python-stdlib-3.11",
+      "python-stdlib-3.12",
+      "python-stdlib-3.13",
+      "python-stdlib-3.14",
+      "python-stdlib-3.15"
+    ]
+  }
+}

@@ -14,13 +14,12 @@ and writes into the new folder OUT:
     archives/      the new archives, each under its address in the bucket
     summary.md     what it found in the packs
 
-Without a change there is only summary.md. On stdout plan prints lines for
-$GITHUB_OUTPUT: changed (yes or no), and with a change also sequence and
-index_sha256.
+Without a change there is only summary.md. On stdout plan says what it did: changed
+(yes or no), and with a change also sequence and index_sha256.
 
-plan opens files that strangers made, so nobody signs on its word alone:
-check_plan.py goes over index.json in another job, and what it writes is for the
-person who approves.
+plan opens files that strangers made, so nothing goes on from its word alone:
+check_plan.py goes over index.json in another job, also when there is none, and what
+it writes is for the person who approves.
 
 --published is the commit that fetch_build.py compared the build with, or none. When
 the live index has another one by now, plan refuses.
@@ -183,6 +182,8 @@ def read_pack(path, source, commit):
         if problems:
             # Text of the pack is in there, so nothing of it may start a line.
             raise ChannelError(f"{path.name} is no good pack: {ascii('; '.join(problems))}; build it again")
+        if path.name != folder.name + ARCHIVE_SUFFIX:
+            raise ChannelError(f"{path.name}: an archive has to be named after its folder, {folder.name}")
         manifest = parse_json((folder / "MANIFEST.json").read_bytes(), f"MANIFEST.json of {path.name}")
 
     def need(field, valid, wanted):
@@ -299,8 +300,8 @@ def plan(args):
     with tempfile.TemporaryDirectory() as scratch:
         differences = {(pack.id, pack.release): difference(args.base_url, pack, pathlib.Path(scratch))
                        for pack in merge.added if pack.old is not None}
-    files["summary.md"] = plan_summary.findings(source, base, args.issued_at, merge, outputs.get("index_sha256"),
-                                                len(packs), differences).encode("utf-8")
+    files["summary.md"] = plan_summary.findings(source, merge, outputs.get("index_sha256"), len(packs),
+                                                differences).encode("utf-8")
     write_out(args.out, files, {pack.entry["key"]: pack.path for pack in merge.added})
     for name, value in outputs.items():
         print(f"{name}={value}")

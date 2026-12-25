@@ -113,10 +113,31 @@ def unused(merge):
                     for pack_id, release, version, now in sorted(merge.unused, key=str)])
 
 
+def left_out(left):
+    """left: (name, the line of withdrawn/ that says why, or None) of what is not in the index"""
+    return section("In the build, but not in the index", ("file", "why"),
+                   [[f"**{code(name)}**", "withdrawn/ names it" if why else "**nobody says why**"]
+                    for name, why in sorted(left, key=lambda one: (one[1] is not None, one[0]))])
+
+
+def counts(merge, left):
+    replaced = sum(pack.old is not None for pack in merge.added)
+    return (f"{len(merge.added) - replaced} new, {replaced} replaced, {len(merge.removed)} withdrawn, "
+            f"{len(left)} of the build left out")
+
+
+def nothing(source, base, merge, issued_at, left):
+    """The summary of check_plan.py when there is nothing to sign, as Markdown."""
+    lines = [f"# Nothing to publish for {code(source.channel)}", "",
+             "The live channel has all of the build already, apart from what withdrawn/ names. This job compared the sha256 "
+             "of each archive.", "", made_from(base, issued_at)]
+    return text(lines + left_out(left) + idle(merge) + unused(merge))
+
+
 HEAD = ("pack", "release", "pack_version", "bytes", "declarations")
 
 
-def tables(source, args, base, merge, issued_at, digest):
+def tables(source, args, base, merge, issued_at, digest, left):
     """What will be signed, as Markdown. args are those of check_plan.py."""
     new = [pack for pack in merge.added if pack.old is None]
     replaced = [pack for pack in merge.added if pack.old is not None]
@@ -125,7 +146,7 @@ def tables(source, args, base, merge, issued_at, digest):
         lines += [f"**lost_commit was given, {code(args.lost_commit)}: nobody checked that this build comes after the "
                   "published one. Approve only if you know of the force push.**", ""]
     lines += [f"# To sign for {code(source.channel)}", "", f"sha256 of index.json: **{code(digest)}**", "",
-              f"- **{len(new)} new, {len(replaced)} replaced, {len(merge.removed)} withdrawn**",
+              f"- **{counts(merge, left)}**",
               f"- sequence {base['sequence'] + 1}, issued at {code(issued_at)}", made_from(base, issued_at)]
     if args.withdraw_only:
         lines += [f"- source {code(source.name)}, no build: this plan only withdraws"]
@@ -146,9 +167,10 @@ def tables(source, args, base, merge, issued_at, digest):
         if last not in (None, args.commit):
             lines += [f'open "$(gh api repositories/{source.repository_id} --jq .html_url)/compare/{last}...{args.commit}"']
         lines += ["```"]
-    lines += ["", "This job made the index once more, from the live one, the two lists and the new entries. It opened no "
-              "pack: that the packs are good, and how a replaced one differs, is the word of the job Plan, in its summary."]
-    lines += idle(merge)
+    lines += ["", "This job made the index once more, from the live one, the two lists and the new entries, and found the "
+              "archive of each new entry in the build. It opened none: that a pack is valid, its declarations, its licence, "
+              "its language and what else the index says of it, and how a replaced one differs, is the word of the job Plan."]
+    lines += left_out(left) + idle(merge)
     lines += section("Withdrawn", (*HEAD, "reason"), [[code(pack_id), code(release), *of(entry), code(reason)]
                                                       for pack_id, release, entry, reason in merge.removed])
     lines += section("Replaced", (*HEAD, "what else differs"),
@@ -164,16 +186,17 @@ def tables(source, args, base, merge, issued_at, digest):
               "- the channel is new by the words above, and you know that it is not",
               "- the comparison shows that the commit of the build is older than the last published one",
               "- a table is cut: what it does not show is signed all the same",
+              "- a file of the build is left out, and nobody says why",
               "- a line above says that a release stays published, and it was meant to go",
               "- a pack that was withdrawn before is under New, and nobody corrected it",
               "- lost_commit was given, and you know of no force push",
-              "- the summary of the job Plan does not name the same sha256",
+              "- the log of the job Check does not name the same sha256 and the same numbers: only that job can write it",
               "- this is another attempt of the run than the one you read",
               "- another plan of this channel is approved already: reject this one"]
     return text(lines)
 
 
-def findings(source, base, issued_at, merge, digest, opened, differences):
+def findings(source, merge, digest, opened, differences):
     """What plan found in the packs, as Markdown. digest is that of index.json, or None
     when nothing changes."""
     lines = [f"# In the packs for {code(source.channel)}", ""]
@@ -182,8 +205,7 @@ def findings(source, base, issued_at, merge, digest, opened, differences):
                   f"No other job opens the packs. That these {opened} are good, and all of the text below, is the word of "
                   "this job alone. What will be signed is in the summary of the job Check."]
     else:
-        lines += ["**Nothing to publish:** the live channel has all of this already.", "", made_from(base, issued_at)]
-        lines += idle(merge) + unused(merge)
+        lines += ["This job found nothing to publish. Whether that is true is in the summary of the job Check."]
     lines += section("Left out, because they are withdrawn", HEAD,
                      [[code(pack.id), code(pack.release), *of(pack.entry)] for pack in merge.held])
     replaced = [pack for pack in merge.added if pack.old is not None]

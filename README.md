@@ -28,14 +28,14 @@ GH_TOKEN=... python packs/fetch_build.py --source ruby --run-id N --base-url "$B
 python packs/channel_index.py plan --source ruby --packs build --commit "$commit" --published "$published" \
   --base-url "$BASE_URL" --issued-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --out plan
 python packs/check_plan.py --source ruby --index plan/index.json --commit "$commit" --published "$published" \
-  --run-id N --base-url "$BASE_URL" --out checked
+  --run-id N --build build --base-url "$BASE_URL" --out checked
 ```
 
 `published` is the commit that the build was compared with. When the live index names another one by the time of the plan, the plan is refused.
 
-The plan opens the packs, and strangers wrote what is in them. So its word alone is not enough for a signature. check_plan.py takes the index of the plan as text of a stranger, reads the live one itself, and makes the next one again from that, the new entries and the two lists. Unless both are equal to the byte, it refuses. It opens no pack and needs nothing but Python and cosign.
+The plan opens the packs, and strangers wrote what is in them. So its word alone is not enough for a signature. check_plan.py takes the index of the plan as text of a stranger, reads the live one itself, and makes the next one again from that, the new entries and the two lists. Unless both are equal to the byte, it refuses. It also refuses a new entry whose archive is not in the build with the same size and sha256, so take `build` from fetch_build.py and not from the plan. It hashes the archives, opens none, and needs nothing but Python and cosign.
 
-`checked/` then has the exact bytes to sign, a sha256 of each new archive, and `summary.md` with all that is new, replaced and withdrawn. That the packs are good, and how a replaced one differs, only the plan can say, in a `summary.md` of its own. What signs and what uploads decides nothing any more: it compares hashes. The `--help` of each program lists its files.
+`checked/` then has the exact bytes to sign, a sha256 of each new archive, and `summary.md` with all that is new, replaced, withdrawn and left out of the build. What only the plan can say is in [SECURITY.md](SECURITY.md). What signs and what uploads decides nothing any more: it compares hashes. The `--help` of each program lists its files.
 
 A published release does not change by itself. To correct one, build it with a higher `pack_version` and add a line to `replace/` that names both. The lines are for a release however it is spelled: `lib-demo@1.2` is `lib-demo@v1.2.0`, and two published releases may not be equal that way. To take one out, add its line to `withdrawn/`, and it stays out until a corrected pack comes. That needs no build: `plan --withdraw-only` takes the place of `--packs`, `--commit` and `--published`.
 

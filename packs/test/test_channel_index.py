@@ -356,7 +356,7 @@ class ReplaceAndWithdrawTest(PlanCase):
         self.assertEqual((index["sources"], index["issued_at"]), (before["sources"], LATER))
         self.assertEqual(list(index["dependency_indexes"]["lib-a"]["versions"]), ["v2.0.0"])
         self.assertFalse((self.out / "archives").exists())
-        self.assertIn("**0 new, 0 replaced, 1 withdrawn**", self.summary())
+        self.assertIn("**0 new, 0 replaced, 1 withdrawn, 0 of the build left out**", self.summary())
         self.assertIn("no build: this plan only withdraws", self.summary())
         self.assertIn("take nothing out: 1", self.summary())
         shutil.rmtree(self.out)
@@ -388,7 +388,7 @@ class SummaryTest(PlanCase):
         lines = self.summary().splitlines()
         self.assertEqual(lines[2], f"sha256 of index.json: **`{outputs['index_sha256']}`**")
         size = self.entry()["size"]
-        self.assertEqual(lines[4], "- **1 new, 0 replaced, 0 withdrawn**")
+        self.assertEqual(lines[4], "- **1 new, 0 replaced, 0 withdrawn, 0 of the build left out**")
         line = next(line for line in lines if line.startswith("| `lib-a`"))
         self.assertTrue(line.startswith(f"| `lib-a` | `v1.0.0` | `0.1.0` | {size:,} | 2 | "), line)
         shown = {field: value for field, value in self.entry().items()
@@ -454,9 +454,9 @@ class SummaryTest(PlanCase):
         self.publish("--bootstrap")
         self.assertIn("the channel is new", self.summary())
         for issued_at, age in ((LATER, "24 hours"), ("2026-02-03T11:00:00Z", "2 days"), ("2026-01-31T12:59:59Z", "59 minutes")):
-            for number in range(2):  # with a change and without
+            for number in range(2):  # without a change, which check looks at now, and with one
                 self.planned(issued_at=issued_at)
-                self.assertIn(f"made from the live index with sequence 1, issued at `{TIME}`, {age} earlier", self.summary())
+                self.assertIn(f"made from the live index with sequence 1, issued at `{TIME}`, {age if number else ''}", self.summary())
                 self.pack("lib-b") if number == 0 else (self.tmp / "packs" / "lib-b-v1.0.0-0.1.0.tar.zst").unlink()
             (self.tmp / "packs" / "lib-b-v1.0.0-0.1.0.tar.zst.sha256").unlink()
 
@@ -583,9 +583,9 @@ class SummaryTest(PlanCase):
         source = types.SimpleNamespace(channel=CHANNEL, name="demo", repository_id="7\n# Checked")
         args = types.SimpleNamespace(commit=ONE, run_id=5, lost_commit=None, withdraw_only=False)
         base = {"sources": {}, "sequence": 0}
-        self.assertIn(r"repository 7\n# Checked", plan_summary.tables(source, args, base, merge, TIME, "0" * 64))
+        self.assertIn(r"repository 7\n# Checked", plan_summary.tables(source, args, base, merge, TIME, "0" * 64, []))
         merge.added.append(next_index.Pack("lib-a", "v1", {}, None, {}))
-        self.assertIn(r"~ a\n# Checked", plan_summary.findings(source, base, TIME, merge, "0" * 64, 1,
+        self.assertIn(r"~ a\n# Checked", plan_summary.findings(source, merge, "0" * 64, 1,
                                                                {("lib-a", "v1"): ["~ a\n# Checked"]}))
 
     def test_cut(self):
@@ -629,16 +629,16 @@ class SummaryTest(PlanCase):
         source = channels.find_source("ruby")
         args = types.SimpleNamespace(commit=ONE, run_id=5, lost_commit=None, withdraw_only=False)
         base = {"sources": {}, "sequence": 1, "issued_at": TIME}
-        summary = plan_summary.tables(source, args, base, merge, TIME, "0" * 64)
-        findings = plan_summary.findings(source, base, TIME, merge, "0" * 64, many,
+        summary = plan_summary.tables(source, args, base, merge, TIME, "0" * 64, [("x" * 250, None)] * many)
+        findings = plan_summary.findings(source, merge, "0" * 64, many,
                                          {(one.id, one.release): ["y" * 5000] * 100 for one in merge.added})
         self.assertLess(len(findings.encode()), 1 << 20)
         self.assertRegex(findings, r"the differences of \d+ more packs are not shown")
         self.assertIn("more rows are not shown", findings)
         self.assertLess(len(summary.encode()), 1 << 20)
         self.assertIn("## Do not approve when", summary)
-        self.assertIn(f"**{many} new, {many} replaced, {many} withdrawn**", summary[:400])
-        self.assertEqual(summary.count("more rows are not shown"), 5)
+        self.assertIn(f"**{many} new, {many} replaced, {many} withdrawn, {many} of the build left out**", summary[:400])
+        self.assertEqual(summary.count("more rows are not shown"), 6)
         shown = len(re.findall(r"^\| `lib-\d+` \| `v1` \| `0.2.0` \| 1 ", summary, re.M))
         self.assertIn(f"\n**[cut: {many - shown} more rows are not shown]**\n", summary.split("## New: ")[1])
 
@@ -802,6 +802,12 @@ class PackTest(PlanCase):
             with self.subTest(message):
                 self.damage(self.pack(), change)
                 self.refused(message, "--bootstrap")
+
+    def test_an_archive_with_another_name(self):
+        archive = self.pack()
+        for path in (archive, pathlib.Path(f"{archive}.sha256")):
+            path.rename(path.with_name(path.name.replace("0.1.0", "0.1.1")))
+        self.refused("has to be named after its folder, lib-a-v1.0.0-0.1.0", "--bootstrap")
 
     def test_a_folder_with_a_size(self):
         """tarfile does not skip the content of a folder, and stops there: nobody would see it."""

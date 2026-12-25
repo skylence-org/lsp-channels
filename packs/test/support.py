@@ -180,14 +180,15 @@ class PlanCase(ToolCase):
                 "--published", published or self.last_published(source), "--base-url", self.url, "--issued-at", issued_at,
                 "--out", self.out, *more]
 
-    def check(self, *more, commit=ONE, source="demo", published=None, index=None):
-        return ["check_plan.py", "--source", source, "--index", index or self.out / "index.json", "--commit", commit,
-                "--published", published or self.last_published(source), "--run-id", 5, "--base-url", self.url,
-                "--out", self.checked, *more]
+    def check(self, *more, commit=ONE, source="demo", folder="packs", published=None, index=None):
+        return ["check_plan.py", "--source", source, "--index", index or self.out / "index.json",
+                "--build", self.tmp / folder, "--commit", commit,
+                "--published", published or self.last_published(source), "--run-id", 5,
+                "--base-url", self.url, "--out", self.checked, *more]
 
     def only(self, args):
         """The arguments without those that name a build."""
-        named = [args.index(name) for name in ("--packs", "--commit", "--published", "--run-id") if name in args]
+        named = [args.index(name) for name in ("--packs", "--build", "--commit", "--published", "--run-id") if name in args]
         return [one for at, one in enumerate(args) if at not in named and at - 1 not in named]
 
     def planned(self, *more, **options):
@@ -195,10 +196,12 @@ class PlanCase(ToolCase):
         shutil.rmtree(self.out, ignore_errors=True)
         shutil.rmtree(self.checked, ignore_errors=True)
         outputs = dict(line.split("=") for line in self.passes(*self.plan(*more, **options)).splitlines())
-        if outputs["changed"] == "no":
-            return outputs
-        options = {name: value for name, value in options.items() if name in ("commit", "source", "published")}
+        options = {name: value for name, value in options.items() if name != "issued_at"}
         checked = dict(line.split("=") for line in self.passes(*self.check(*more, **options)).splitlines())
+        self.assertEqual(checked["changed"], outputs["changed"])
+        if outputs["changed"] == "no":
+            self.assertEqual([path.name for path in self.checked.iterdir()], ["summary.md"])
+            return checked
         self.assertEqual((checked["channel"], checked["index_sha256"]), (CHANNEL, outputs["index_sha256"]))
         self.assertEqual(sorted(path.name for path in self.checked.iterdir()), ["archives", "index.json", "summary.md"])
         self.assertEqual((self.checked / "index.json").read_bytes(), (self.out / "index.json").read_bytes())

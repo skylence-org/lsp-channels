@@ -58,12 +58,97 @@ class CheckTest(PlanCase):
         self.assertEqual(written(self.good), (self.out / "index.json").read_bytes())
         self.assertEqual(self.outputs["live"], hashlib.sha256(self.live[SIGNED]).hexdigest())
         self.assertEqual(len((self.checked / "archives").read_text().splitlines()), 2)
-        self.assertIn("**1 new, 1 replaced, 1 withdrawn**", (self.checked / "summary.md").read_text())
+        self.assertIn("**1 new, 1 replaced, 1 withdrawn, 0 of the build left out**", (self.checked / "summary.md").read_text())
         self.refuses("checked exists", *self.check(commit=TWO))
-        for name in ("--commit", "--published", "--run-id"):
+        for name in ("--build", "--commit", "--published", "--run-id"):
             args = self.check(commit=TWO)
             at = args.index(name)
-            self.refuses("--commit, --published, --run-id are needed", *args[:at], *args[at + 2:])
+            self.refuses("--build, --commit, --published, --run-id are needed", *args[:at], *args[at + 2:])
+
+    def test_the_log(self):
+        """The approver compares with the log, since plan can write any summary."""
+        shutil.rmtree(self.checked)
+        self.assertEqual(self.run_tool(*self.check(commit=TWO)).stderr,
+                         "1 new, 1 replaced, 1 withdrawn, 0 of the build left out. To sign: index.json with the sha256 "
+                         f"{self.outputs['index_sha256']}\n")
+
+    def test_an_archive_that_the_build_does_not_have(self):
+        def swap(data, pack_id="lib-new", name=None, **fields):
+            """The entry of a pack, for other bytes and as plan would write it."""
+            digest = hashlib.sha256(data).hexdigest()
+            key = f"{CHANNEL}/{name or pack_id}/v1.0.0/{name or pack_id}-v1.0.0-{digest[:12]}.tar.zst"
+
+            def change(index):
+                entry = {**at(index, pack_id), "sha256": digest, "size": len(data), "key": key, "key_immutable": key, **fields}
+                index["dependency_indexes"][name or pack_id] = {"latest": "v1.0.0", "versions": {"v1.0.0": entry}}
+            return change
+
+        evil, good = b"no pack at all", self.good_archive().read_bytes()
+        for name, change in (
+            ("lib-new-v1.0.0-0.1.0", swap(evil)),
+            ("lib-new-v1.0.0-0.1.0", swap(evil, size=len(good))),
+            ("lib-new-v1.0.0-0.1.0", swap(good, size=7)),
+            ("lib-new-v1.0.0-0.9.0", swap(good, pack_version="0.9.0")),
+            ("lib-evil-v1.0.0-0.1.0", swap(evil, name="lib-evil", symbol_count=4000, license="MIT")),
+            ("lib-evil-v1.0.0-0.1.0", swap(good, name="lib-evil")),
+            ("lib-a-v1.0.0-0.2.0", swap(evil, "lib-a")),
+        ):
+            with self.subTest(name):
+                self.tampered(f"the build has no {name}.tar.zst with its size and its sha256", change)
+        self.tampered("the build has no lib-a-v1.0.0-0.2.0.tar.zst", lambda index: None, folder="second")
+
+    def test_a_build_with_more_than_files(self):
+        path = self.tmp / "packs" / "lib-evil-v1.0.0-0.1.0.tar.zst"
+        for make in (lambda: path.symlink_to(self.good_archive()), path.mkdir):
+            make()
+            self.tampered("'lib-evil-v1.0.0-0.1.0.tar.zst' is no plain file", lambda index: None)
+            path.unlink() if path.is_symlink() else path.rmdir()
+
+    def good_archive(self):
+        return self.tmp / "packs" / "lib-new-v1.0.0-0.1.0.tar.zst"
+
+    def test_what_plan_left_out(self):
+        self.pack("lib-gone")
+        self.pack(release="v2.0.0")  # withdrawn
+        self.pack(release="v2.0.0", version="0.2.0")  # corrected, so withdrawn/ is no reason
+        shutil.rmtree(self.checked)
+        done = self.run_tool(*self.check(commit=TWO))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("3 of the build left out", done.stderr)
+        self.assertIn("## In the build, but not in the index: 3\n\n| file | why |\n|---|---|\n"
+                      "| **`lib-a-v2.0.0-0.2.0.tar.zst`** | **nobody says why** |\n"
+                      "| **`lib-gone-v1.0.0-0.1.0.tar.zst`** | **nobody says why** |\n"
+                      "| **`lib-a-v2.0.0-0.1.0.tar.zst`** | withdrawn/ names it |\n", (self.checked / "summary.md").read_text())
+
+    def test_a_plan_that_says_nothing_changes(self):
+        none = self.tmp / "none.json"
+        shutil.rmtree(self.checked)
+
+        def refused(message, *more, **options):
+            self.refuses(f"says that nothing changes, and that is wrong: {message}$",
+                         *self.check(*more, **{"commit": TWO, "index": none, **options}))
+            self.assertFalse(self.checked.exists())
+        refused("lib-a@v2.0.0 is withdrawn; lib-a-v1.0.0-0.2.0.tar.zst is not live; lib-new-v1.0.0-0.1.0.tar.zst is not live")
+        self.list("withdrawn")
+        refused("lib-a-v1.0.0-0.2.0.tar.zst is not live; lib-new-v1.0.0-0.1.0.tar.zst is not live")
+        self.list("withdrawn", "lib-a@v2.0.0 0.1.0 wrong")
+        self.refuses("nothing changes, and that is wrong: lib-a@v2.0.0 is withdrawn$",
+                     *self.only(self.check("--withdraw-only", index=none)))
+        self.list("withdrawn")
+        self.refuses("nothing changes, and that is wrong: there has to be something to sign$",
+                     *self.only(self.check("--withdraw-only", index=none)))
+        # And one that is right, with a pack that was withdrawn before.
+        self.upload()
+        self.list("withdrawn", "lib-a@v2 0.1.0 wrong")
+        self.pack(release="v2.0.0")
+        self.assertEqual(self.passes(*self.check(commit=TWO, index=none)), "changed=no\n")
+        text = (self.checked / "summary.md").read_text()
+        self.assertTrue(text.startswith(f"# Nothing to publish for `{CHANNEL}`\n"))
+        self.assertIn("| **`lib-a-v2.0.0-0.1.0.tar.zst`** | withdrawn/ names it |", text)
+        shutil.rmtree(self.checked)
+        self.live[SIGNED] = None
+        self.empty()
+        refused("there has to be something to sign", "--bootstrap")
 
     def test_channel_sequence_and_time(self):
         for message, change in (
@@ -242,7 +327,7 @@ class CheckTest(PlanCase):
         self.assertEqual((self.checked / "archives").read_text(), "")
         self.assertIn("no build: this plan only withdraws", self.summary())
         shutil.rmtree(self.checked)
-        for more in (["--commit", ONE], ["--published", ONE], ["--run-id", "5"], ["--bootstrap"]):
+        for more in (["--build", self.tmp / "packs"], ["--commit", ONE], ["--published", ONE], ["--run-id", "5"], ["--bootstrap"]):
             self.refuses("--withdraw-only stands in place of", *self.only(self.check("--withdraw-only", index=path)), *more)
 
     def test_it_opens_no_pack_and_needs_no_packages(self):

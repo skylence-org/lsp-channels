@@ -33,9 +33,10 @@ class ChannelsTest(unittest.TestCase):
     def test_the_file_of_this_repository(self):
         sources = read_channels()
         self.assertEqual({name: source.channel for name, source in sources.items()},
-                         {"ruby": "ruby/dependency-indexes", "python": "python/dependency-indexes"})
+                         {"ruby": "ruby/dependency-indexes", "python": "python/dependency-indexes",
+                          "typescript": "typescript/dependency-indexes", "jvm": "jvm/dependency-indexes"})
         self.assertEqual({name: source.repository_id for name, source in sources.items()},
-                         {"ruby": 1509999548, "python": 1509999303})
+                         {"ruby": 1509999548, "python": 1509999303, "typescript": 1509999184, "jvm": 1509999678})
         self.assertTrue(sources["ruby"].may_bring("gem-rack"))
         self.assertFalse(sources["ruby"].may_bring("GEM-rack"))
         self.assertFalse(sources["ruby"].may_bring("gems"))
@@ -44,6 +45,12 @@ class ChannelsTest(unittest.TestCase):
         self.assertTrue(sources["python"].may_bring("python-stdlib-3.14"))
         self.assertFalse(sources["python"].may_bring("python-stdlib-3.1"))
         self.assertFalse(sources["python"].may_bring("gem-rack"))
+        self.assertTrue(sources["typescript"].may_bring("npm-react"))
+        self.assertFalse(sources["typescript"].may_bring("maven-guava"))
+        self.assertTrue(sources["jvm"].may_bring("maven-guava"))
+        self.assertTrue(sources["jvm"].may_bring("openjdk-jdk"))
+        self.assertFalse(sources["jvm"].may_bring("openjdk-jdk-2"))
+        self.assertFalse(sources["jvm"].may_bring("npm-react"))
 
     def test_what_a_source_may_bring(self):
         demo = self.read({"demo": DEMO})["demo"]

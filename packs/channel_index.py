@@ -51,7 +51,7 @@ import tempfile
 
 from channels import find_source, read_replace, read_withdrawn
 from next_index import (
-    ARCHIVE_SUFFIX, MANIFEST_FIELDS, MAX_VALUE, Merge, Pack, archive_key, check_arguments, is_reserved, is_text, next_index,
+    ARCHIVE_SUFFIX, MANIFEST_FIELDS, PACK_VERSION, MAX_VALUE, Merge, Pack, archive_key, check_arguments, is_reserved, is_text, next_index,
     read_base,
 )
 from signed_index import (
@@ -208,7 +208,8 @@ def read_pack(path, source, commit):
         "key": key,
         "key_immutable": key,
         "language_version": need("language_version", is_text, a_text),
-        "pack_version": need("pack_version", is_name, a_name),
+        "pack_version": need("pack_version", lambda value: isinstance(value, str) and PACK_VERSION.fullmatch(value),
+                             "a name of letters, digits and . _ + ~, without a -"),
         "sha256": sha256(data),
         "size": len(data),
         "source_commit": commit,

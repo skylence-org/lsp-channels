@@ -58,7 +58,8 @@ class CheckTest(PlanCase):
         self.assertEqual(written(self.good), (self.out / "index.json").read_bytes())
         self.assertEqual(self.outputs["live"], hashlib.sha256(self.live[SIGNED]).hexdigest())
         self.assertEqual(len((self.checked / "archives").read_text().splitlines()), 2)
-        self.assertIn("**1 new, 1 replaced, 1 withdrawn, 0 of the build left out**", (self.checked / "summary.md").read_text())
+        self.assertIn("**1 new, 1 replaced, 1 withdrawn, 0 of the build left out, 1 live packs not built any more, "
+                      "0 older releases of the others**", (self.checked / "summary.md").read_text())
         self.refuses("checked exists", *self.check(commit=TWO))
         for name in ("--build", "--commit", "--published", "--run-id"):
             args = self.check(commit=TWO)
@@ -69,7 +70,9 @@ class CheckTest(PlanCase):
         """The approver compares with the log, since plan can write any summary."""
         shutil.rmtree(self.checked)
         self.assertEqual(self.run_tool(*self.check(commit=TWO)).stderr,
-                         "1 new, 1 replaced, 1 withdrawn, 0 of the build left out. To sign: index.json with the sha256 "
+                         "new: lib-new v1.0.0 0.1.0\nreplaced: lib-a v1.0.0 0.1.0 -> 0.2.0\nwithdrawn: lib-a v2.0.0 0.1.0\n"
+                         "1 new, 1 replaced, 1 withdrawn, 0 of the build left out, 1 live packs not built any more, "
+                         "0 older releases of the others. To sign: index.json with the sha256 "
                          f"{self.outputs['index_sha256']}\n")
 
     def test_an_archive_that_the_build_does_not_have(self):
@@ -119,6 +122,93 @@ class CheckTest(PlanCase):
                       "| **`lib-a-v2.0.0-0.2.0.tar.zst`** | **nobody says why** |\n"
                       "| **`lib-gone-v1.0.0-0.1.0.tar.zst`** | **nobody says why** |\n"
                       "| **`lib-a-v2.0.0-0.1.0.tar.zst`** | withdrawn/ names it |\n", (self.checked / "summary.md").read_text())
+
+        # lib-c is live, and one of the files may be of it.
+        self.assertIn(", 1 live packs not built any more, 0 older", done.stderr)
+        self.pack("lib-c", release="v9.0.0")
+        shutil.rmtree(self.checked)
+        done = self.run_tool(*self.check(commit=TWO))
+        self.assertIn("4 of the build left out, 0 live packs not built any more, 1 older", done.stderr)
+        self.assertNotIn("## Live, but", (self.checked / "summary.md").read_text())
+
+    def called(self, archive, pack_id, release, version):
+        """Adds an archive of the build to an index, under names that a plan can invent."""
+        def change(index):
+            data = archive.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            key = f"{CHANNEL}/{pack_id}/{release}/{pack_id}-{release}-{digest[:12]}.tar.zst"
+            entry = {**at(index, "lib-new"), "sha256": digest, "size": len(data), "key": key, "key_immutable": key,
+                     "pack_version": version}
+            index["dependency_indexes"][pack_id] = {"latest": release, "versions": {release: entry}}
+        return change
+
+    def test_a_withdrawn_archive_under_another_name(self):
+        self.list("withdrawn", "lib-a@v2.0.0 0.1.0 wrong", "lib-foo-BAR@2.0 0.1.0 steals keys")
+        old = self.pack("lib-foo-bar", release="v2.0.0")
+        refused = r"entry for {}, and withdrawn/ names lib-foo-bar-v2\.0\.0-{}\.tar\.zst".format
+        self.tampered(refused("lib-foo@bar-v2.0.0", "0.1.0"), self.called(old, "lib-foo", "bar-v2.0.0", "0.1.0"))
+        # Built again it is above the line, and replace/ does not say that it is corrected.
+        new = self.pack("lib-foo-bar", release="v2.0.0", version="0.2.0")
+        self.tampered(refused("lib-foo@bar-v2.0.0", "0.2.0"), self.called(new, "lib-foo", "bar-v2.0.0", "0.2.0"))
+        right = self.called(new, "lib-foo-bar", "v2.0.0", "0.2.0")
+        self.tampered("lib-foo-bar@v2.0.0 is withdrawn", right)
+        self.list("replace", "lib-a@v1.0.0 0.2.0", "lib-foo-bar@v2.0.0 0.2.0")
+        right(self.good)
+        (self.tmp / "right.json").write_bytes(written(self.good))
+        self.passes(*self.check(commit=TWO, index=self.tmp / "right.json"))
+        # And when the corrected one is withdrawn as well, its line in replace/ is still there.
+        self.good["dependency_indexes"].pop("lib-foo-bar")
+        self.list("withdrawn", "lib-a@v2.0.0 0.1.0 wrong", "lib-foo-bar@v2.0.0 0.2.0 still steals keys")
+        self.tampered(refused("lib-foo@bar-v2.0.0", "0.2.0"), self.called(new, "lib-foo", "bar-v2.0.0", "0.2.0"))
+
+    def test_a_pre_release_that_is_called_the_release(self):
+        archive = self.pack("lib-b", release="v1.0.0-rc.1")
+        self.tampered("lib-b' 'v1.0.0' that is new or changed, and its pack_version is not made of",
+                      self.called(archive, "lib-b", "v1.0.0", "rc.1-0.1.0"))
+        # Nor is it withdrawn with the release.
+        self.upload()
+        self.list("withdrawn", "lib-a@v2.0.0 0.1.0 wrong", "lib-b@v1.0.0 0.1.0 wrong")
+        self.refuses("nothing changes, and that is wrong: lib-b-v1.0.0-rc.1-0.1.0.tar.zst is not live$",
+                     *self.check(commit=TWO, index=self.tmp / "none.json"))
+
+    def test_packs_that_are_not_built_any_more(self):
+        """lib-c is live, and the build has only lib-a and lib-new. demo-std is of another source."""
+        def told(gone, older, *more, commit=TWO):
+            shutil.rmtree(self.out)
+            shutil.rmtree(self.checked)
+            self.passes(*self.plan(*more, commit=commit, issued_at=LATER))
+            said = self.run_tool(*self.check(*more, commit=commit))
+            self.assertEqual(said.returncode, 0, said.stderr)
+            self.assertIn(f", {len(gone)} live packs not built any more, {older} older releases of the others", said.stderr)
+            text = (self.checked / "summary.md").read_text()
+            self.assertIn(f", {len(gone)} live packs not built any more, {older} older releases of the others**", text)
+            title = "## Live, but the build brings no release of it"
+            rows = "".join(f"| **`{pack_id}`** | {number} |\n" for pack_id, number in gone.items())
+            if gone:
+                self.assertIn(f"{title}: {len(gone)}\n\n| pack | live releases |\n|---|---|\n{rows}\n"
+                              "These packs stay published. Lines in withdrawn/ take them out.\n", text)
+                self.assertLess(text.index(title), text.index("## New: ") if "## New: " in text else len(text))
+            else:
+                self.assertNotIn(title, text)
+            return text
+        self.assertNotIn("demo-std", told({"lib-c": 1}, 0))
+        self.pack("lib-c", release="v3.0.0")
+        told({}, 1)  # another release of it, so the live one is only older
+        self.list("withdrawn", "lib-a@v2.0.0 0.1.0 wrong", "lib-c@v3.0.0 0.1.0 wrong")
+        told({}, 1)  # the same, and held back: it is built
+        self.empty()
+        self.pack("lib-new")
+        told({"lib-a": 1, "lib-c": 1}, 0)
+        self.upload()
+        self.assertIn("# Nothing to publish", told({"lib-a": 1, "lib-c": 1}, 0))
+        self.list("withdrawn", "lib-c@v1.0.0 0.1.0 wrong")
+        told({"lib-a": 1}, 0)
+        shutil.rmtree(self.checked)
+        shutil.rmtree(self.out)
+        self.passes(*self.only(self.plan("--withdraw-only", issued_at=LATER)))
+        said = self.run_tool(*self.only(self.check("--withdraw-only")))
+        self.assertIn("0 new, 0 replaced, 1 withdrawn, 0 of the build left out. To sign", said.stderr)
+        self.assertNotIn("not built", (self.checked / "summary.md").read_text().split("## Do not approve")[0])
 
     def test_a_plan_that_says_nothing_changes(self):
         none = self.tmp / "none.json"

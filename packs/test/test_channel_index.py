@@ -261,7 +261,7 @@ class ReplaceAndWithdrawTest(PlanCase):
 
     def test_replace_needs_a_higher_pack_version(self):
         shutil.rmtree(self.out)
-        for version in ("0.1.0", "0.0.9", "0.1.0-rc.1", "v0.1.0"):
+        for version in ("0.1.0", "0.0.9", "0.1.0rc.1", "v0.1.0"):
             self.correct(version)
             self.list("replace", f"{self.NAME} {version}")
             self.refused(f"the pack_version {version}, which is not higher than the published 0.1.0")
@@ -388,7 +388,8 @@ class SummaryTest(PlanCase):
         lines = self.summary().splitlines()
         self.assertEqual(lines[2], f"sha256 of index.json: **`{outputs['index_sha256']}`**")
         size = self.entry()["size"]
-        self.assertEqual(lines[4], "- **1 new, 0 replaced, 0 withdrawn, 0 of the build left out**")
+        self.assertEqual(lines[4], "- **1 new, 0 replaced, 0 withdrawn, 0 of the build left out, 0 live packs not built any more, "
+                                   "0 older releases of the others**")
         line = next(line for line in lines if line.startswith("| `lib-a`"))
         self.assertTrue(line.startswith(f"| `lib-a` | `v1.0.0` | `0.1.0` | {size:,} | 2 | "), line)
         shown = {field: value for field, value in self.entry().items()
@@ -583,7 +584,7 @@ class SummaryTest(PlanCase):
         source = types.SimpleNamespace(channel=CHANNEL, name="demo", repository_id="7\n# Checked")
         args = types.SimpleNamespace(commit=ONE, run_id=5, lost_commit=None, withdraw_only=False)
         base = {"sources": {}, "sequence": 0}
-        self.assertIn(r"repository 7\n# Checked", plan_summary.tables(source, args, base, merge, TIME, "0" * 64, []))
+        self.assertIn(r"repository 7\n# Checked", plan_summary.tables(source, args, base, merge, TIME, "0" * 64, plan_summary.Build([], None, 0)))
         merge.added.append(next_index.Pack("lib-a", "v1", {}, None, {}))
         self.assertIn(r"~ a\n# Checked", plan_summary.findings(source, merge, "0" * 64, 1,
                                                                {("lib-a", "v1"): ["~ a\n# Checked"]}))
@@ -629,7 +630,8 @@ class SummaryTest(PlanCase):
         source = channels.find_source("ruby")
         args = types.SimpleNamespace(commit=ONE, run_id=5, lost_commit=None, withdraw_only=False)
         base = {"sources": {}, "sequence": 1, "issued_at": TIME}
-        summary = plan_summary.tables(source, args, base, merge, TIME, "0" * 64, [("x" * 250, None)] * many)
+        summary = plan_summary.tables(source, args, base, merge, TIME, "0" * 64, 
+                                      plan_summary.Build([("x" * 250, None)] * many, {f"lib-{n:0116}": 1 for n in range(many)}, 1))
         findings = plan_summary.findings(source, merge, "0" * 64, many,
                                          {(one.id, one.release): ["y" * 5000] * 100 for one in merge.added})
         size = len(findings.encode())
@@ -639,10 +641,22 @@ class SummaryTest(PlanCase):
         size = len(summary.encode())
         self.assertLess(size, 1 << 20, f"the summary of check has {size:,} bytes, and GitHub shows {1 << 20:,}")
         self.assertIn("## Do not approve when", summary)
-        self.assertIn(f"**{many} new, {many} replaced, {many} withdrawn, {many} of the build left out**", summary[:400])
-        self.assertEqual(summary.count("more rows are not shown"), 6)
+        self.assertIn(f"**{many} new, {many} replaced, {many} withdrawn, {many} of the build left out, {many} live packs not built any more, "
+                      "1 older releases of the others**", summary[:500])
+        self.assertEqual(summary.count("more rows are not shown"), 7)
         shown = len(re.findall(r"^\| `lib-\d+` \| `v1` \| `0.2.0` \| 1 ", summary, re.M))
         self.assertIn(f"\n**[cut: {many - shown} more rows are not shown]**\n", summary.split("## New: ")[1])
+
+    def test_the_log_gives_no_command(self):
+        bad = "##[error]x\n::error::\u2028::stop-commands::x\u202e"
+        entry = {"pack_version": bad}
+        merge = types.SimpleNamespace(added=[next_index.Pack(f"lib-{n:04}", "v1", {"pack_version": "0.2.0"}, None, old)
+                                             for n in range(700) for old in (None, entry)], removed=[(bad, bad, entry, "x")])
+        lines = plan_summary.log(merge).split("\n")
+        self.assertEqual([lines[0], lines[699], lines[1401:]], ["new: lib-0000 v1 0.2.0", "new: lib-0699 v1 0.2.0", [""]])
+        for line in lines[:-1]:
+            self.assertRegex(line, "^(new|replaced|withdrawn): [ -~]+$")
+            self.assertNotIn("##[", line)
 
     def test_an_old_archive_that_cannot_be_compared(self):
         self.pack()
@@ -810,6 +824,10 @@ class PackTest(PlanCase):
         for path in (archive, pathlib.Path(f"{archive}.sha256")):
             path.rename(path.with_name(path.name.replace("0.1.0", "0.1.1")))
         self.refused("has to be named after its folder, lib-a-v1.0.0-0.1.0", "--bootstrap")
+
+    def test_a_pack_version_with_a_dash(self):
+        self.pack(version="rc.1-0.1.0")
+        self.refused("pack_version in MANIFEST.json must be a name of letters, digits and . _ [+] ~, without a -", "--bootstrap")
 
     def test_a_folder_with_a_size(self):
         """tarfile does not skip the content of a folder, and stops there: nobody would see it."""

@@ -33,7 +33,7 @@ UTF-8, one JSON object per line. An unknown type or field is an error with the l
 {"type": "manifest", "id": "lib-demo", "release": "v1.2.0", "language": "demo", "language_version": "any", "producer_version": "0.1.0", "corpus": "demo-registry", "generator": "demo-packs 0.1.0", "built_at": "2026-01-02T03:04:05Z", "extra": {"package": "demo", "version": "1.2.0"}}
 ```
 
-- `id`, `release` and `producer_version` become the directory name: letters, digits and `. _ + ~ -`, starting with a letter or digit. A scoped name such as `@scope/name` has to be rewritten by the producer.
+- `id`, `release` and `producer_version` become the directory name: letters, digits and `. _ + ~ -`, starting with a letter or digit. A scoped name such as `@scope/name` has to be rewritten by the producer. `producer_version` becomes the `pack_version` of the pack, and for a channel it may have no `-`: write `0.3.0` or `0.3.0rc1`, and not `0.3.0-rc.1`.
 - `built_at` is the time the package was published, RFC 3339 in UTC. The manifest gets it in whole seconds, and every file in the archive has it as its time.
 - `extra` holds further manifest fields. It cannot replace one the writer sets, and the validator wants names of letters, digits and `_`, at every depth. The index of a channel takes these from the manifest, when they are there, and then each must be a text of 1 to 500 characters: `language`, `license`, `package_version`, `producer_version`, `source_package`, `source_sha256`, `version_match`. Three of them may have another name in the manifest: `licence` for `license`, `version` for `package_version`, `package` for `source_package`. A manifest with both names and two different texts is refused.
 
@@ -71,6 +71,7 @@ Clients allow such files. They want one root folder named after the pack, only p
 - The archive is one zstd frame with a window of at most 64 MiB, and nothing but zeros follows its last file.
 - It has only plain files and folders. A name has no control character, no `:` and no backslash, no part of it ends in a dot or a space, and none is there twice, also not in another case.
 - It unpacks to at most 1 GiB, and the values in its tables have at most 256 MiB together.
+- `pack_version` has no `-`. The archive is named `{id}-{release}-{pack_version}`, and the first two may have one, so its last part would not be clear.
 - `{id}-{release}`, the folder of the pack at a client, is there once in a channel, whatever the case.
 
 ## The validator

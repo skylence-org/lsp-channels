@@ -5,15 +5,18 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from channel_index import ChannelError  # noqa: E402
+import channels  # noqa: E402
 from channels import read_channels  # noqa: E402
+from signed_index import ChannelError  # noqa: E402
 
-DEMO = {"repository_id": 1, "workflow": ".github/workflows/build.yml", "artifact": "packs",
+DEMO = {"repository_id": 1, "workflow": ".github/workflows/build.yml", "artifact": "packs", "files": [],
         "channel": "demo/dependency-indexes", "prefixes": ["lib-"], "ids": ["demo-std"]}
 # The same packs, from another artifact.
 TWIN = dict(DEMO, artifact="other-packs")
+REPOSITORY = channels.ROOT
 
 
 class ChannelsTest(unittest.TestCase):
@@ -84,6 +87,7 @@ class ChannelsTest(unittest.TestCase):
             ("workflow", ("build.yml", ".github/workflows/../build.yml", ".github/workflows/a/b.yml", ".github/workflows/a", None)),
             ("artifact", ("", "a/b", "..", None)),
             ("channel", ("..", "demo/..", "../demo", "demo/../other", "demo/./x", "/demo", "demo/", "demo//x", "", None)),
+            ("files", ("COMMIT", ["../COMMIT"], ["a/b"], None)),
             ("prefixes", ("lib-", [""], ["../"], [1], None)),
             ("ids", ("demo", [""], ["a/b"], None)),
         ):
@@ -99,6 +103,65 @@ class ChannelsTest(unittest.TestCase):
         self.refuses("source 'demo': must be an object", {"demo": []})
         self.refuses("the name must be", {"../demo": DEMO})
         self.refuses("same key twice", '{"demo": 1, "demo": 2}')
+
+
+class ListsTest(unittest.TestCase):
+    CHANNEL = DEMO["channel"]
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name)
+        sources = {"demo": DEMO, "other": dict(TWIN, channel="other/dependency-indexes", prefixes=["app-"], ids=[])}
+        (self.root / "channels.json").write_text(json.dumps(sources))
+        for name, value in (("ROOT", self.root), ("read_channels", lambda: read_channels(self.root / "channels.json"))):
+            patch = mock.patch.object(channels, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def write(self, name, *lines):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines))
+        return path
+
+    def test_good(self):
+        self.assertEqual((channels.read_withdrawn(self.CHANNEL), channels.read_replace(self.CHANNEL)), ({}, set()))
+        self.write(f"withdrawn/{self.CHANNEL}.txt", "# why", "", "lib-a@v1 0.1.0 the reason, in words", "demo-std@2 1 x")
+        self.write(f"replace/{self.CHANNEL}.txt", "lib-a@v1 0.2.0", "lib-a@v1 0.3.0")
+        self.assertEqual(channels.read_withdrawn(self.CHANNEL),
+                         {("lib-a", "v1"): ("0.1.0", "the reason, in words"), ("demo-std", "2"): ("1", "x")})
+        self.assertEqual(channels.read_replace(self.CHANNEL), {("lib-a", "v1", "0.2.0"), ("lib-a", "v1", "0.3.0")})
+        self.assertEqual(channels.read_withdrawn("other/dependency-indexes"), {})
+
+    def test_bad_lines(self):
+        for kind, read, lines in (
+            ("withdrawn", channels.read_withdrawn, ("lib-a@v1", "lib-a@v1 0.1.0", "lib-a v1 0.1.0 x", "lib-*@v1 1 x", "lib-a@ 1 x")),
+            ("replace", channels.read_replace, ("lib-a", "lib-a@", "lib-a@*", "lib-a@v1", "lib-a@v1 0.1.0 x")),
+        ):
+            for line in lines:
+                with self.subTest(kind=kind, line=line), self.assertRaisesRegex(ChannelError, "line 1 does not have the form"):
+                    self.write(f"{kind}/{self.CHANNEL}.txt", line)
+                    read(self.CHANNEL)
+        self.write(f"replace/{self.CHANNEL}.txt", "lib-a@v1 1", "lib-a@v1 1")
+        with self.assertRaisesRegex(ChannelError, "line 2: lib-a@v1 is there twice"):
+            channels.read_replace(self.CHANNEL)
+        self.write(f"replace/{self.CHANNEL}.txt", "app-a@v1 1")
+        with self.assertRaisesRegex(ChannelError, "no source of this channel may bring app-a"):
+            channels.read_replace(self.CHANNEL)
+
+    def test_a_list_that_no_channel_reads(self):
+        for name in ("demo/dependency-index.txt", self.CHANNEL, "dependency-indexes.txt"):
+            path = self.write(f"withdrawn/{name}", "")
+            with self.subTest(name), self.assertRaisesRegex(ChannelError, "belongs to no channel"):
+                channels.read_withdrawn(self.CHANNEL)
+            path.unlink()
+
+    def test_the_lists_of_this_repository(self):
+        with mock.patch.object(channels, "ROOT", REPOSITORY), mock.patch.object(channels, "read_channels", read_channels):
+            for channel in {source.channel for source in read_channels().values()}:
+                channels.read_withdrawn(channel)
+                channels.read_replace(channel)
 
 
 if __name__ == "__main__":

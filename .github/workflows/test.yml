@@ -63,7 +63,8 @@ jobs:
       - name: Python with the pinned packages
         run: |
           uv venv --python 3.14.11 "$RUNNER_TEMP/venv"
-          uv pip install --python "$RUNNER_TEMP/venv/bin/python" --require-hashes --only-binary :all: -r packs/requirements.txt
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" --require-hashes --only-binary :all: \
+            -r packs/requirements.txt -r packs/test/requirements.txt
       - name: Tests
         run: |
           "$RUNNER_TEMP/venv/bin/python" -B -m unittest discover -s packs/test

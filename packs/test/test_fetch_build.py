@@ -40,7 +40,7 @@ def zipped(*files):
 GOOD = [(PACK, b"archive"), (f"{PACK}.sha256", b"hash"), ("COMMIT", TWO.encode())]
 
 
-class FetchTest(ToolCase):
+class FetchCase(ToolCase):
     def setUp(self):
         super().setUp()
         self.api, self.env["GITHUB_API_URL"] = self.serve()
@@ -85,6 +85,8 @@ class FetchTest(ToolCase):
                  "dependency_indexes": {}}
         self.live[SIGNED] = sign(json.dumps(index).encode())
 
+
+class FetchTest(FetchCase):
     def args(self):
         return ["fetch_build.py", "--source", "demo", "--run-id", "5", "--base-url", self.url, "--to", self.to]
 

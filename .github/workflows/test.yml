@@ -1,0 +1,72 @@
+# A pull request of anybody runs this file, in the version of the pull request.
+# So there is nothing here to take: no secret, no id-token, no cache, and a token
+# that can only read what is public anyway.
+#
+# What the tests need is pinned: actions by commit, programs by version and
+# sha256. uv knows the sha256 of each Python it installs, and requirements.txt
+# those of the packages.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash # with pipefail
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      UV_NO_CONFIG: "1"
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: cosign, zstd and uv
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          cd "$RUNNER_TEMP"
+          fetch() { # URL SHA256
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "${1##*/}" "$1"
+            echo "$2  ${1##*/}" | sha256sum -c -
+          }
+          fetch https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 \
+            51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
+          install -m 755 cosign-linux-amd64 "$bin/cosign"
+          fetch https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz \
+            5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+          tar -xzf uv-x86_64-unknown-linux-gnu.tar.gz -C "$bin" --strip-components=1
+          # zstd has no program for Linux among its releases, only the source.
+          fetch https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz \
+            2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8
+          tar -xzf zstd-1.6.0.tar.gz
+          make -C zstd-1.6.0/programs -j "$(nproc)" zstd > zstd.log 2>&1 || { tail -n 50 zstd.log; exit 1; }
+          install -m 755 zstd-1.6.0/programs/zstd "$bin/zstd"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/cosign" version
+          "$bin/zstd" --version
+          "$bin/uv" --version
+      - name: Python with the pinned packages
+        run: |
+          uv venv --python 3.14.11 "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" --require-hashes --only-binary :all: -r packs/requirements.txt
+      - name: Tests of the writer, the validator and channels.json
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -B -m unittest discover -s packs/test
+      - name: Tests of the channel index
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -I packs/test_channel_index.py

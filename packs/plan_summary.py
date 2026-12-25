@@ -8,6 +8,7 @@ stands in code: in a block after a sign at the start of the line, or between
 backticks. So none of it can end the block, hide or look like a part of the summary.
 """
 
+import collections
 import re
 
 from signed_index import utc_time
@@ -24,6 +25,15 @@ VALUE = 90  # characters of one value
 # Fields of an entry that need no name in a table: two are made from the sha256, and
 # the others have a column.
 IN_COLUMNS = {"key", "key_immutable", "pack_version", "size", "symbol_count"}
+
+
+# What check_plan.py found in the build beside the new packs:
+#   left    (name, the line of withdrawn/ that says why, or None) of each archive that is
+#           not in the index
+#   gone    id -> number of live releases, for the packs of the source that it brings no
+#           release of. None without a build
+#   older   the number of live releases that it does not bring of the other packs
+Build = collections.namedtuple("Build", "left gone older")
 
 
 def shown(value, limit=VALUE):
@@ -113,31 +123,39 @@ def unused(merge):
                     for pack_id, release, version, now in sorted(merge.unused, key=str)])
 
 
-def left_out(left):
-    """left: (name, the line of withdrawn/ that says why, or None) of what is not in the index"""
-    return section("In the build, but not in the index", ("file", "why"),
-                   [[f"**{code(name)}**", "withdrawn/ names it" if why else "**nobody says why**"]
-                    for name, why in sorted(left, key=lambda one: (one[1] is not None, one[0]))])
+def beside(build):
+    """What the build has and the index has not, and the other way round."""
+    lines = section("In the build, but not in the index", ("file", "why"),
+                    [[f"**{code(name)}**", "withdrawn/ names it" if why else "**nobody says why**"]
+                     for name, why in sorted(build.left, key=lambda one: (one[1] is not None, one[0]))])
+    if build.gone:
+        lines += section("Live, but the build brings no release of it", ("pack", "live releases"),
+                         [[f"**{code(pack_id)}**", str(number)] for pack_id, number in sorted(build.gone.items())])
+        lines += ["", "These packs stay published. Lines in withdrawn/ take them out."]
+    return lines
 
 
-def counts(merge, left):
+def counts(merge, build):
     replaced = sum(pack.old is not None for pack in merge.added)
-    return (f"{len(merge.added) - replaced} new, {replaced} replaced, {len(merge.removed)} withdrawn, "
-            f"{len(left)} of the build left out")
+    said = (f"{len(merge.added) - replaced} new, {replaced} replaced, {len(merge.removed)} withdrawn, "
+            f"{len(build.left)} of the build left out")
+    if build.gone is not None:
+        said += f", {len(build.gone)} live packs not built any more, {build.older} older releases of the others"
+    return said
 
 
-def nothing(source, base, merge, issued_at, left):
+def nothing(source, base, merge, issued_at, build):
     """The summary of check_plan.py when there is nothing to sign, as Markdown."""
     lines = [f"# Nothing to publish for {code(source.channel)}", "",
              "The live channel has all of the build already, apart from what withdrawn/ names. This job compared the sha256 "
-             "of each archive.", "", made_from(base, issued_at)]
-    return text(lines + left_out(left) + idle(merge) + unused(merge))
+             "of each archive.", "", f"- **{counts(merge, build)}**", made_from(base, issued_at)]
+    return text(lines + beside(build) + idle(merge) + unused(merge))
 
 
 HEAD = ("pack", "release", "pack_version", "bytes", "declarations")
 
 
-def tables(source, args, base, merge, issued_at, digest, left):
+def tables(source, args, base, merge, issued_at, digest, build):
     """What will be signed, as Markdown. args are those of check_plan.py."""
     new = [pack for pack in merge.added if pack.old is None]
     replaced = [pack for pack in merge.added if pack.old is not None]
@@ -146,7 +164,7 @@ def tables(source, args, base, merge, issued_at, digest, left):
         lines += [f"**lost_commit was given, {code(args.lost_commit)}: nobody checked that this build comes after the "
                   "published one. Approve only if you know of the force push.**", ""]
     lines += [f"# To sign for {code(source.channel)}", "", f"sha256 of index.json: **{code(digest)}**", "",
-              f"- **{counts(merge, left)}**",
+              f"- **{counts(merge, build)}**",
               f"- sequence {base['sequence'] + 1}, issued at {code(issued_at)}", made_from(base, issued_at)]
     if args.withdraw_only:
         lines += [f"- source {code(source.name)}, no build: this plan only withdraws"]
@@ -170,7 +188,7 @@ def tables(source, args, base, merge, issued_at, digest, left):
     lines += ["", "This job made the index once more, from the live one, the two lists and the new entries, and found the "
               "archive of each new entry in the build. It opened none: that a pack is valid, its declarations, its licence, "
               "its language and what else the index says of it, and how a replaced one differs, is the word of the job Plan."]
-    lines += left_out(left) + idle(merge)
+    lines += beside(build) + idle(merge)
     lines += section("Withdrawn", (*HEAD, "reason"), [[code(pack_id), code(release), *of(entry), code(reason)]
                                                       for pack_id, release, entry, reason in merge.removed])
     lines += section("Replaced", (*HEAD, "what else differs"),
@@ -187,6 +205,7 @@ def tables(source, args, base, merge, issued_at, digest, left):
               "- the comparison shows that the commit of the build is older than the last published one",
               "- a table is cut: what it does not show is signed all the same",
               "- a file of the build is left out, and nobody says why",
+              "- a pack that is not built any more was meant to go: withdraw it first",
               "- a line above says that a release stays published, and it was meant to go",
               "- a pack that was withdrawn before is under New, and nobody corrected it",
               "- lost_commit was given, and you know of no force push",

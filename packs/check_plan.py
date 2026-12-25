@@ -16,6 +16,9 @@ this name, size and sha256.
 When there is no FILE, plan says that nothing changes. That is refused when withdrawn/
 takes something out, or when DIR has an archive that is neither live nor withdrawn.
 
+A source can stop building a pack, and the live one stays all the same. So the packs
+of this source that DIR has no release of are named, and nothing is refused for them.
+
 It hashes archives and opens none. So it stays the word of plan that a pack is valid,
 and what it says of itself: the number of declarations, language, licence and the other
 texts in its entry. The new folder OUT gets
@@ -34,6 +37,7 @@ It needs cosign 3, and nothing but the standard library of Python.
 """
 
 import argparse
+import collections
 import datetime
 import pathlib
 import re
@@ -101,6 +105,23 @@ def held_back(name, withdrawn):
     return None
 
 
+def not_built(source, index, build, left):
+    """Of what the index has from this source: id -> number of releases, for the packs that
+    the build brings no release of, and the number of releases that it does not bring of
+    the others. left is as in plan_summary.Build."""
+    digests = {digest for _, digest in build.values()}
+    # What a line in withdrawn/ keeps out of the index is built all the same.
+    brought = {why[0] for _, why in left if why}
+    missing = collections.Counter()
+    for (pack_id, _), entry in releases(index).items():
+        if entry["sha256"] in digests:
+            brought.add(pack_id.lower())
+        elif source.may_bring(pack_id):
+            missing[pack_id] += 1
+    gone = {pack_id: number for pack_id, number in missing.items() if pack_id.lower() not in brought}
+    return gone, sum(missing.values()) - sum(gone.values())
+
+
 def check(args):
     check_arguments(args, "build", "commit", "published", "run_id")
     if args.lost_commit and (args.withdraw_only or args.lost_commit != args.published):
@@ -151,18 +172,20 @@ def check(args):
             raise ChannelError("the plan says that nothing changes, and that is wrong: "
                                f"{'; '.join(missing) or 'there has to be something to sign'}")
 
+    gone, older = not_built(source, merge.index, build, left) if args.build else (None, 0)
+    found = plan_summary.Build(left, gone, older)
     args.out.mkdir(parents=True)
-    said = plan_summary.counts(merge, left)
+    said = plan_summary.counts(merge, found)
     if planned:
         archives = "".join(f"{pack.entry['sha256']}  archives/{pack.entry['key']}\n" for pack in merge.added).encode()
         (args.out / "index.json").write_bytes(data)
         (args.out / "archives").write_bytes(archives)
-        summary = plan_summary.tables(source, args, base, merge, issued_at, sha256(data), left)
+        summary = plan_summary.tables(source, args, base, merge, issued_at, sha256(data), found)
         print(f"changed=yes\nchannel={source.channel}\nindex_sha256={sha256(data)}\narchives_sha256={sha256(archives)}\n"
               f"live={live.digest if live else 'none'}")
         said += f". To sign: index.json with the sha256 {sha256(data)}"
     else:
-        summary = plan_summary.nothing(source, base, merge, issued_at, left)
+        summary = plan_summary.nothing(source, base, merge, issued_at, found)
         print("changed=no")
     (args.out / "summary.md").write_text(summary, encoding="ascii")
     print(said, file=sys.stderr)

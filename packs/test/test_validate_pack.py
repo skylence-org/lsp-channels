@@ -125,6 +125,14 @@ class ValidatorTest(unittest.TestCase):
                 for path, data in original.items():
                     path.write_bytes(data)
 
+    def test_a_long_signature(self):
+        # Two bytes each in UTF-8, so characters are not what counts.
+        self.set_first("signature", "\u00e9" * 4096)
+        self.assertEqual(Checker(self.pack, self.source).run(), [])
+        self.set_first("signature", "\u00e9" * 4096 + "x")
+        self.assertEqual(Checker(self.pack, self.source).run(),
+                         ["a signature of more than 8192 bytes: Class:src/box:1:Box has 8193"])
+
     def test_relation(self):
         self.set_first("fromFile", "gone", "CodeRelation")
         self.assert_problem("a file the package does not have: gone")

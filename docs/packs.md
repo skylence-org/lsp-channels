@@ -73,6 +73,7 @@ Clients allow such files. They want one root folder named after the pack, only p
 - It unpacks to at most 1 GiB, and the values in its tables have at most 256 MiB together.
 - `pack_version` has no `-`. The archive is named `{id}-{release}-{pack_version}`, and the first two may have one, so its last part would not be clear.
 - `{id}-{release}`, the folder of the pack at a client, is there once in a channel, whatever the case.
+- Two ids that differ only in upper and lower case are not both in a channel, whatever their releases. And an id that is only the prefix its source may use, such as `lib-`, is refused unless channels.json names it in `ids`.
 
 ## The validator
 
@@ -80,4 +81,4 @@ Clients allow such files. They want one root folder named after the pack, only p
 python packs/validate_pack.py PACK [--source DIR] [--move-to OUT] [--require KIND ...]
 ```
 
-It compares a finished pack with everything above: columns and types, contents, counts and hashes of the manifest, unique ids, names and paths. With `--source`, the unpacked package, it also checks that each file exists and has that many lines. `--require` names kinds that must have rows. It prints every problem and exits with 1. With `--move-to` a pack without problems is moved into `OUT` with its archive and checksum, so a producer can write into a temporary folder and nothing unchecked gets out. The temporary folder has to be on the same disk as `OUT`.
+It compares a finished pack with everything above: columns and types, contents, counts and hashes of the manifest, unique ids, names and paths. It also refuses a `signature` of more than 8192 bytes in UTF-8, because one that long has more in it than a declaration, for example a whole text as a default value. With `--source`, the unpacked package, it also checks that each file exists and has that many lines. `--require` names kinds that must have rows. It prints every problem and exits with 1. With `--move-to` a pack without problems is moved into `OUT` with its archive and checksum, so a producer can write into a temporary folder and nothing unchecked gets out. The temporary folder has to be on the same disk as `OUT`.

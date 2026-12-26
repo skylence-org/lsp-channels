@@ -201,6 +201,26 @@ class PlanTest(PlanCase):
                 self.pack(pack_id, release)
                 self.refused("are two spellings of one release; only one of them")
 
+    def test_two_ids_that_differ_in_case(self):
+        message = "(lib-a and lib-A|lib-A and lib-a) differ only in upper and lower case, .* only one of them"
+        self.pack()
+        self.pack("lib-A", "v2.0.0")
+        self.refused(message, "--bootstrap")
+        for live, new in (("lib-a", "lib-A"), ("lib-A", "lib-a")):
+            with self.subTest(live=live):
+                self.live.clear()
+                self.empty()
+                self.pack(live)
+                self.publish("--bootstrap")
+                shutil.rmtree(self.out)
+                self.empty()
+                self.pack(new, "v2.0.0")
+                self.refused(message)
+
+    def test_an_id_that_is_only_a_prefix(self):
+        self.pack("lib-")
+        self.refused("the source demo may not bring lib-;", "--bootstrap")
+
 
 class ReplaceAndWithdrawTest(PlanCase):
     NAME = "lib-a@v1.0.0"

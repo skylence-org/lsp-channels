@@ -40,5 +40,37 @@
     "channel": "jvm/dependency-indexes",
     "prefixes": ["maven-"],
     "ids": ["openjdk-jdk"]
+  },
+  "php": {
+    "repository_id": 1261928060,
+    "workflow": ".github/workflows/build-packs.yml",
+    "artifact": "php-packs",
+    "files": ["COMMIT"],
+    "channel": "php/dependency-indexes",
+    "prefixes": ["vendor-"],
+    "ids": [
+      "php-src-stubs-php-8-2",
+      "php-src-stubs-php-8-3",
+      "php-src-stubs-php-8-4",
+      "php-src-stubs-php-8-5"
+    ]
+  },
+  "rust": {
+    "repository_id": 1260079771,
+    "workflow": ".github/workflows/build-packs.yml",
+    "artifact": "rust-packs",
+    "files": ["COMMIT"],
+    "channel": "rust/dependency-indexes",
+    "prefixes": ["crate-"],
+    "ids": []
+  },
+  "go": {
+    "repository_id": 1261714098,
+    "workflow": ".github/workflows/build-packs.yml",
+    "artifact": "go-packs",
+    "files": ["COMMIT"],
+    "channel": "go/dependency-indexes",
+    "prefixes": ["go-stdlib-"],
+    "ids": []
   }
 }

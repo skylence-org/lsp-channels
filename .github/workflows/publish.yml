@@ -33,7 +33,7 @@ on:
         description: a source in channels.json
         type: choice
         required: true
-        options: [ruby, python, typescript, jvm]
+        options: [ruby, python, typescript, jvm, php, rust, go]
       run_id:
         description: the id of the run that built its packs, from the address of that run. Not for withdraw
         type: string

@@ -217,6 +217,17 @@ class PlanTest(PlanCase):
                 self.pack(new, "v2.0.0")
                 self.refused(message)
 
+    def test_a_withdrawn_id_comes_back_in_another_case(self):
+        self.pack("lib-A")
+        self.publish("--bootstrap")
+        shutil.rmtree(self.out)
+        self.empty()
+        self.pack("lib-a", version="0.2.0")
+        self.list("withdrawn", "lib-A@v1.0.0 0.1.0 x")
+        self.list("replace", "lib-a@v1.0.0 0.2.0")
+        self.publish()
+        self.assertEqual(list(self.index()["dependency_indexes"]), ["lib-a"])
+
     def test_an_id_that_is_only_a_prefix(self):
         self.pack("lib-")
         self.refused("the source demo may not bring lib-;", "--bootstrap")

@@ -10,7 +10,7 @@ This repository checks such packs, signs them and publishes them.
 
 ## What is published
 
-There are four channels. A channel is a folder at a public address, with packs and one index, the signed list of these packs.
+There are six channels. A channel is a folder at a public address, with packs and one index, the signed list of these packs.
 
 | channel | packs of | index | state |
 |---|---|---|---|
@@ -18,6 +18,8 @@ There are four channels. A channel is a folder at a public address, with packs a
 | python | packages from PyPI, and the standard library of Python | https://packs.skylence.be/python/dependency-indexes/index.signed.json | live |
 | typescript | packages from npm | https://packs.skylence.be/typescript/dependency-indexes/index.signed.json | live |
 | jvm | Java packages from Maven | https://packs.skylence.be/jvm/dependency-indexes/index.signed.json | live |
+| php | packages from Packagist, and the functions and classes of PHP itself | https://packs.skylence.be/php/dependency-indexes/index.signed.json | live |
+| rust | crates from crates.io | https://packs.skylence.be/rust/dependency-indexes/index.signed.json | live |
 
 **live** means that you can download it.
 

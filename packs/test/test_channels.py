@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import channels  # noqa: E402
-from channels import read_channels  # noqa: E402
+from channels import Source, read_channels  # noqa: E402
 from signed_index import ChannelError  # noqa: E402
 
 DEMO = {"repository_id": 1, "workflow": ".github/workflows/build.yml", "artifact": "packs", "files": [],
@@ -31,39 +31,22 @@ class ChannelsTest(unittest.TestCase):
             self.read(content)
 
     def test_the_file_of_this_repository(self):
+        build = ".github/workflows/build-packs.yml"
+        wanted = (
+            Source("ruby", 1509999548, build, "ruby-packs", ("COMMIT", "gems.json"), "ruby/dependency-indexes", ("gem-",), ()),
+            Source("python", 1509999303, build, "packs", (), "python/dependency-indexes", ("pypi-",),
+                   ("python-stdlib-3.11", "python-stdlib-3.12", "python-stdlib-3.13", "python-stdlib-3.14", "python-stdlib-3.15")),
+            Source("typescript", 1509999184, build, "typescript-packs", (), "typescript/dependency-indexes", ("npm-",), ()),
+            Source("jvm", 1509999678, build, "jvm-packs", ("report.md",), "jvm/dependency-indexes", ("maven-",), ("openjdk-jdk",)),
+            Source("php", 1261928060, build, "php-packs", ("COMMIT",), "php/dependency-indexes", ("vendor-",),
+                   ("php-src-stubs-php-8-2", "php-src-stubs-php-8-3", "php-src-stubs-php-8-4", "php-src-stubs-php-8-5")),
+            Source("rust", 1260079771, build, "rust-packs", ("COMMIT",), "rust/dependency-indexes", ("crate-",), ()),
+            Source("go", 1261714098, build, "go-packs", ("COMMIT",), "go/dependency-indexes", ("go-stdlib-",), ()),
+        )
         sources = read_channels()
-        self.assertEqual({name: source.channel for name, source in sources.items()},
-                         {"ruby": "ruby/dependency-indexes", "python": "python/dependency-indexes",
-                          "typescript": "typescript/dependency-indexes", "jvm": "jvm/dependency-indexes",
-                          "php": "php/dependency-indexes", "rust": "rust/dependency-indexes",
-                          "go": "go/dependency-indexes"})
-        self.assertEqual({name: source.repository_id for name, source in sources.items()},
-                         {"ruby": 1509999548, "python": 1509999303, "typescript": 1509999184, "jvm": 1509999678,
-                          "php": 1261928060, "rust": 1260079771, "go": 1261714098})
-        self.assertTrue(sources["ruby"].may_bring("gem-rack"))
+        self.assertEqual(sources, {source.name: source for source in wanted})
         self.assertFalse(sources["ruby"].may_bring("GEM-rack"))
-        self.assertFalse(sources["ruby"].may_bring("gems"))
-        self.assertTrue(sources["python"].may_bring("pypi-requests"))
-        self.assertFalse(sources["python"].may_bring("pypy"))
-        self.assertTrue(sources["python"].may_bring("python-stdlib-3.14"))
         self.assertFalse(sources["python"].may_bring("python-stdlib-3.1"))
-        self.assertFalse(sources["python"].may_bring("gem-rack"))
-        self.assertTrue(sources["typescript"].may_bring("npm-react"))
-        self.assertFalse(sources["typescript"].may_bring("maven-guava"))
-        self.assertTrue(sources["jvm"].may_bring("maven-guava"))
-        self.assertTrue(sources["jvm"].may_bring("openjdk-jdk"))
-        self.assertFalse(sources["jvm"].may_bring("openjdk-jdk-2"))
-        self.assertFalse(sources["jvm"].may_bring("npm-react"))
-        self.assertTrue(sources["php"].may_bring("vendor-laravel-framework"))
-        self.assertTrue(sources["php"].may_bring("php-src-stubs-php-8-4"))
-        self.assertFalse(sources["php"].may_bring("php-src-stubs-php-8-6"))
-        self.assertFalse(sources["php"].may_bring("php-src-stubs"))
-        self.assertFalse(sources["php"].may_bring("crate-serde"))
-        self.assertTrue(sources["rust"].may_bring("crate-serde"))
-        self.assertFalse(sources["rust"].may_bring("go-stdlib-1.26"))
-        self.assertTrue(sources["go"].may_bring("go-stdlib-1.26"))
-        self.assertFalse(sources["go"].may_bring("go-x"))
-        self.assertFalse(sources["go"].may_bring("vendor-a"))
 
     def test_what_a_source_may_bring(self):
         demo = self.read({"demo": DEMO})["demo"]

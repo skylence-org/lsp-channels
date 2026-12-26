@@ -1,0 +1,12 @@
+# Texts copied from MDN, React, Express, Node.js, lodash, Jest and the DevTools
+# protocol get the credit and the licence of their source, 28 copied texts are gone.
+npm-nestjs__common@v12.7.6 0.4.1
+npm-types__express@v5.0.6 0.4.1
+npm-types__express-serve-static-core@v5.1.5 0.4.1
+npm-types__jest@v30.0.0 0.4.1
+npm-types__lodash@v4.17.28 0.4.1
+npm-types__node@v26.6.12 0.4.1
+npm-types__react@v19.3.4 0.4.1
+npm-types__react-dom@v19.3.0 0.4.1
+npm-typescript@v7.1.2 0.4.1
+npm-vue__runtime-dom@v3.5.48 0.4.1

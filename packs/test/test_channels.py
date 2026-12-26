@@ -34,9 +34,12 @@ class ChannelsTest(unittest.TestCase):
         sources = read_channels()
         self.assertEqual({name: source.channel for name, source in sources.items()},
                          {"ruby": "ruby/dependency-indexes", "python": "python/dependency-indexes",
-                          "typescript": "typescript/dependency-indexes", "jvm": "jvm/dependency-indexes"})
+                          "typescript": "typescript/dependency-indexes", "jvm": "jvm/dependency-indexes",
+                          "php": "php/dependency-indexes", "rust": "rust/dependency-indexes",
+                          "go": "go/dependency-indexes"})
         self.assertEqual({name: source.repository_id for name, source in sources.items()},
-                         {"ruby": 1509999548, "python": 1509999303, "typescript": 1509999184, "jvm": 1509999678})
+                         {"ruby": 1509999548, "python": 1509999303, "typescript": 1509999184, "jvm": 1509999678,
+                          "php": 1261928060, "rust": 1260079771, "go": 1261714098})
         self.assertTrue(sources["ruby"].may_bring("gem-rack"))
         self.assertFalse(sources["ruby"].may_bring("GEM-rack"))
         self.assertFalse(sources["ruby"].may_bring("gems"))
@@ -51,6 +54,16 @@ class ChannelsTest(unittest.TestCase):
         self.assertTrue(sources["jvm"].may_bring("openjdk-jdk"))
         self.assertFalse(sources["jvm"].may_bring("openjdk-jdk-2"))
         self.assertFalse(sources["jvm"].may_bring("npm-react"))
+        self.assertTrue(sources["php"].may_bring("vendor-laravel-framework"))
+        self.assertTrue(sources["php"].may_bring("php-src-stubs-php-8-4"))
+        self.assertFalse(sources["php"].may_bring("php-src-stubs-php-8-6"))
+        self.assertFalse(sources["php"].may_bring("php-src-stubs"))
+        self.assertFalse(sources["php"].may_bring("crate-serde"))
+        self.assertTrue(sources["rust"].may_bring("crate-serde"))
+        self.assertFalse(sources["rust"].may_bring("go-stdlib-1.26"))
+        self.assertTrue(sources["go"].may_bring("go-stdlib-1.26"))
+        self.assertFalse(sources["go"].may_bring("go-x"))
+        self.assertFalse(sources["go"].may_bring("vendor-a"))
 
     def test_what_a_source_may_bring(self):
         demo = self.read({"demo": DEMO})["demo"]

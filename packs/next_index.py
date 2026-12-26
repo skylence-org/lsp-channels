@@ -143,11 +143,13 @@ class Merge:
             if twin != name:
                 raise ChannelError(f"{'@'.join(twin)} and {'@'.join(name)} are two spellings of one release; "
                                    "only one of them can be in the channel")
-            # A line in withdrawn/ or replace/ would be for both, as release_id has it.
+            # Upper and lower case do not count in the ids of withdrawn/ and replace/, so a line for a release of one
+            # id can hit the other.
             twin = ids.setdefault(name[0].lower(), name[0])
             if twin != name[0]:
                 raise ChannelError(f"{twin} and {name[0]} differ only in upper and lower case, and as ids of packs they "
-                                   "count as the same; only one of them can be in the channel")
+                                   "count as the same; only one of them can be in the channel. The way out is a line "
+                                   "in withdrawn/ for each release of one of the two")
             twin = folders.setdefault("-".join(name).lower(), name)
             if twin != name:
                 raise ChannelError(f"{'@'.join(twin)} and {'@'.join(name)} would share the folder {'-'.join(name)} "

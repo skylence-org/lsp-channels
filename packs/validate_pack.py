@@ -28,6 +28,7 @@ MANIFEST_TEXTS = (
     "generator", "language", "language_version", "pack_version", "built_at",
 )
 PLAIN_NAME = re.compile(r"[A-Za-z0-9_]+")  # of a field in the manifest
+MAX_SIGNATURE = 8192  # bytes in UTF-8. A longer one has more in it than a declaration
 SHOWN = 5  # examples per kind of problem
 
 
@@ -131,6 +132,9 @@ class Checker:
                 for field in ("name", "fqn"):
                     if not row[field]:
                         self.report(f"empty {field}", row["id"])
+                size = len(row["signature"].encode("utf-8"))
+                if size > MAX_SIGNATURE:
+                    self.report(f"a signature of more than {MAX_SIGNATURE} bytes", f"{row['id']} has {size}")
                 self.check_place(row["id"], row["filePath"], row["startLine"], row["endLine"])
 
     def check_relations(self, rows):

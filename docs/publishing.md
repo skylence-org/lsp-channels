@@ -31,7 +31,7 @@ A published release does not change by itself. Build it with a higher `pack_vers
 
 Add its line to the list of its channel in `withdrawn/`, for example `withdrawn/ruby/dependency-indexes.txt`, and run the mode `withdraw`. It stays out until a corrected pack comes.
 
-Neither folder exists yet. A list is named after the whole path of its channel, as in [channels.json](../channels.json). A file with another name, such as `withdrawn/ruby.txt`, stops the plans of every source. [channels.py](../packs/channels.py) describes the lines of both. They are for a release however it is spelled: `lib-demo@1.2` is `lib-demo@v1.2.0`, and two published releases may not be equal that way.
+`withdrawn/` does not exist yet. A list is named after the whole path of its channel, as in [channels.json](../channels.json). A file with another name, such as `withdrawn/ruby.txt`, stops the plans of every source. [channels.py](../packs/channels.py) describes the lines of both. They are for a release however it is spelled: `lib-demo@1.2` is `lib-demo@v1.2.0`, and two published releases may not be equal that way.
 
 ### After a force push
 

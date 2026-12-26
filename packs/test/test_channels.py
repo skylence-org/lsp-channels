@@ -50,8 +50,11 @@ class ChannelsTest(unittest.TestCase):
 
     def test_what_a_source_may_bring(self):
         demo = self.read({"demo": DEMO})["demo"]
-        self.assertEqual([one for one in ("lib-a", "demo-std", "demo-std-2", "a-lib-", "lib") if demo.may_bring(one)],
+        self.assertEqual([one for one in ("lib-a", "demo-std", "demo-std-2", "a-lib-", "lib", "lib-") if demo.may_bring(one)],
                          ["lib-a", "demo-std"])
+        # Unless ids has it, no id is only a prefix, also not when another prefix is shorter.
+        demo = self.read({"demo": dict(DEMO, prefixes=["lib-", "lib-a-", "app-"], ids=["app-"])})["demo"]
+        self.assertEqual([one for one in ("lib-", "lib-a-", "lib-a", "app-") if demo.may_bring(one)], ["lib-a", "app-"])
 
     def test_sources_of_one_channel_do_not_overlap(self):
         for prefixes, ids in ((["lib-"], []), (["lib-a"], []), (["li"], []), ([], ["lib-a"]), (["demo-"], []),

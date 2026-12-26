@@ -73,6 +73,7 @@ Clients allow such files. They want one root folder named after the pack, only p
 - It unpacks to at most 1 GiB, and the values in its tables have at most 256 MiB together.
 - `pack_version` has no `-`. The archive is named `{id}-{release}-{pack_version}`, and the first two may have one, so its last part would not be clear.
 - `{id}-{release}`, the folder of the pack at a client, is there once in a channel, whatever the case.
+- Two ids that differ only in upper and lower case are not both in a channel, whatever their releases. And an id that is only the prefix its source may use, such as `lib-`, is refused unless channels.json names it in `ids`.
 
 ## The validator
 

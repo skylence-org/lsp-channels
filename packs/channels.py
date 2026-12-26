@@ -11,7 +11,7 @@ repository, and several can fill one channel:
     files           names of further files the artifact may have; they are not used
     channel         the folder of the channel, for example demo/dependency-indexes
     prefixes, ids   the packs it may bring: ids that start with one of the
-                    prefixes, and these whole ids
+                    prefixes and go on after it, and these whole ids
 
 Every field is required and no other is allowed. No pack id may belong to two
 sources of one channel, no two sources may share an artifact, and no channel may
@@ -52,7 +52,7 @@ REPLACE = re.compile(rf"{RELEASE}\s+({NAME.pattern})")
 
 class Source(collections.namedtuple("Source", "name repository_id workflow artifact files channel prefixes ids")):
     def may_bring(self, pack_id):
-        return pack_id in self.ids or pack_id.startswith(self.prefixes)
+        return pack_id in self.ids or pack_id.startswith(self.prefixes) and pack_id not in self.prefixes
 
 
 def read_source(name, entry):

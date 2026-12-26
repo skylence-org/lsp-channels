@@ -261,19 +261,23 @@ class CheckTest(PlanCase):
 
         self.tampered("Windows cannot have a folder of its name", device, source="second", published=THREE)
 
-        def bring(pack_id, **fields):
+        def bring(pack_id, release="v1.0.0", **fields):
             def change(index):
                 entry = dict(at(index), **fields)
                 entry["key"] = entry["key_immutable"] = \
-                    f"{CHANNEL}/{pack_id}/v1.0.0/{pack_id}-v1.0.0-{entry['sha256'][:12]}.tar.zst"
-                index["dependency_indexes"][pack_id] = {"latest": "v1.0.0", "versions": {"v1.0.0": entry}}
+                    f"{CHANNEL}/{pack_id}/{release}/{pack_id}-{release}-{entry['sha256'][:12]}.tar.zst"
+                index["dependency_indexes"][pack_id] = {"latest": release, "versions": {release: entry}}
             return change
 
         self.tampered("the source demo may not bring it", bring("app-x"))
         self.tampered("the source demo may not bring it", bring("demo-std"))
+        self.tampered("the source demo may not bring it", bring("lib-"))
         self.tampered("not made of letters", bring("lib-../x"))
         self.tampered("not made of letters", bring("lib-b", pack_version="1 2"))
         self.tampered("two spellings of one release", bring("lib-New"))
+        # lib-new is new in this plan, and lib-c is live.
+        self.tampered("differ only in upper and lower case", bring("lib-New", "v3.0.0"))
+        self.tampered("differ only in upper and lower case", bring("lib-C", "v3.0.0"))
 
     def test_what_is_gone(self):
         def drop(pack_id):
